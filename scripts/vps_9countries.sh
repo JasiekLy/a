@@ -14,6 +14,8 @@
 # Run it from Jan's laptop:
 #     ssh ubuntu@51.75.73.232 'bash -s' < vps_9countries.sh                 # look
 #     ssh ubuntu@51.75.73.232 'bash -s -- probe'    < vps_9countries.sh
+#     ssh ubuntu@51.75.73.232 'bash -s -- diagnose' < vps_9countries.sh   # if a
+#         probe reports kept=0: describes the page rather than judging it
 #     ssh ubuntu@51.75.73.232 'bash -s -- test'     < vps_9countries.sh
 #     ssh ubuntu@51.75.73.232 'bash -s -- install'  < vps_9countries.sh
 #     ssh ubuntu@51.75.73.232 'bash -s -- dry-test' < vps_9countries.sh
@@ -48,6 +50,8 @@
 set -uo pipefail
 
 PHASE="${1:-look}"
+shift || true
+DIAG_CODES="${*:-}"      # only the diagnose phase reads these
 AIRFLOW_HOME_DIR="/home/ubuntu/airflow"
 DAGS="$AIRFLOW_HOME_DIR/dags"
 PY="$AIRFLOW_HOME_DIR/bin/python"
@@ -4564,6 +4568,24 @@ phase_probe() {
   note "  cd $WORK && $PY tools/probe_new_scrapers.py --diagnose --file $PROBE_DIR/KH.html KH"
 }
 
+# ----------------------------------------------------------------- diagnose
+# For when a probe says kept=0: this describes the page instead of judging it.
+# Takes the codes to look at, default all six:
+#     ssh ubuntu@... 'bash -s -- diagnose KH PG' < vps_9countries.sh
+phase_diagnose() {
+  say "describing the live pages - what IS there, not whether it worked"
+  write_files
+  mkdir -p "$PROBE_DIR"
+  (cd "$WORK" && "$PY" tools/probe_new_scrapers.py --diagnose --save "$PROBE_DIR" \
+     ${DIAG_CODES:-}) 2>&1 | sed 's/^/    /'
+  note ""
+  note "Paste this output back. It says where the listing data lives, whether"
+  note "the price pattern matches whole elements but no single text node (the"
+  note "React case), what the ad links look like, how the climb from each price"
+  note "ends, and the real class names - which is what a parser fix needs."
+  note "Pages are saved in $PROBE_DIR if a file is wanted instead."
+}
+
 # --------------------------------------------------------------------- test
 phase_test() {
   say "offline unit tests - no network, no database"
@@ -4740,11 +4762,12 @@ phase_rollback() {
 case "$PHASE" in
   look)      phase_look ;;
   probe)     phase_probe ;;
+  diagnose)  phase_diagnose ;;
   test)      phase_test ;;
   install)   phase_install ;;
   dry-test)  phase_dry_test ;;
   rollback)  phase_rollback ;;
   *) echo "unknown phase '$PHASE';"
-     echo "use look | probe | test | install | dry-test | rollback"
+     echo "use look | probe | diagnose | test | install | dry-test | rollback"
      exit 2 ;;
 esac
