@@ -1,0 +1,72 @@
+User-agent: *
+Disallow: /search
+Disallow: /premium/featured-property/*
+Disallow: /premium/premier-listing/*
+Disallow: /premium/checkout
+Disallow: /letting-agent-fees
+Disallow: /letting-agent-fees/*
+Disallow: /return-on-investment
+Disallow: /commercial-terms
+Disallow: /cdn-cgi/*
+Disallow: /user/*
+Disallow: /my/*
+Disallow: /map/*
+Disallow: /*/*/map
+Disallow: /*/*/gallery
+Disallow: /*/*/slideshow
+Disallow: /*/*/tour1
+Disallow: /*/*/tour2
+Disallow: /*/*/video1
+Disallow: /*/*/video2
+Disallow: /*/*/enquiry
+Disallow: /*/*/stamp-duty
+Disallow: /*/*/share
+Disallow: /*/*/promote
+Disallow: /lightbox/*
+Disallow: /wapi/*
+Disallow: /save-search
+Disallow: /property-print
+
+Sitemap: https://www.propertypal.com/sitemap.xml
+
+User-agent: Claude-User
+Disallow:
+
+User-agent: ChatGPT-User
+Disallow:
+
+User-agent: Mediapartners-Google*
+Disallow:
+
+User-agent: AmazonAdBot
+Disallow:
+
+User-agent: GurujiBot
+Disallow: /
+
+User-agent: Sogou web spider
+Disallow: /
+
+User-agent: Sogou pic spider
+Disallow: /
+
+User-agent: Sogou
+Disallow: /
+
+User-agent: Sosospider
+Disallow: /
+
+User-agent: Baiduspider
+Disallow: /
+
+User-agent: OOZBOT
+Disallow: /
+
+User-agent: Tagoobot
+Disallow: /
+
+User-agent: 80legs
+Disallow: /
+
+User-agent: Jyxobot
+Disallow: /
