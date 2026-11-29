@@ -102,10 +102,24 @@ _JMD_RE = re.compile(r"\b(?:JMD\$?|J\$)\s*[\d.]", re.I)
 _TOTAL_RE = re.compile(r"([\d,]+)\s+listings?\s+found", re.I)
 
 CARD_SELECTORS = (
+    "div[class*='thumbnail']",
+    "div[class*='description']",
     "div[class*='listing']",
     "div[class*='property']",
     "table tr[class*='row']",
 )
+
+#: This site links an ad as https://www.propertyadsja.com/QPNV - a four-character
+#: code, no id and no slug, which the generic rule in cards.py cannot tell from a
+#: section link. On 2026-11-29 that was why the card finder reported seen=0 on a
+#: page holding 33 listings: it saw no ad link anywhere, so no block ever became
+#: a card. The ASP pages (search.asp, login.asp, index.asp) and the anchors are
+#: excluded by requiring the code to be the whole last segment.
+#: The query-string form is kept because an ad is also reachable as
+#: property.asp?PropertyID=51201, and a reskin could go back to printing it.
+AD_HREF_RE = re.compile(
+    r"[?&][A-Za-z_]*[Ii][Dd]=\d{2,}"       # ?PropertyID=51201, any casing
+    r"|(?:^|propertyadsja\.com)/(?!.*\.asp)[A-Z0-9]{3,10}/?$")
 
 
 class Settings:
@@ -203,7 +217,7 @@ def parse_card(card, location_ENG, rate):
     if rooms is None:
         return None, "no_bedrooms"
 
-    href = C.ad_href(card)
+    href = C.ad_href(card, ad_re=AD_HREF_RE)
     ad_id = C.listing_id(href)
     desc = " | ".join(p for p in (f"#{ad_id}" if ad_id else "", text) if p)
     return {
@@ -221,7 +235,8 @@ def parse_page(html, location_ENG, rate):
     from bs4 import BeautifulSoup
 
     soup = BeautifulSoup(html, "html.parser")
-    found, how = C.select_cards(soup, CARD_SELECTORS, price_re=PRICE_RE)
+    found, how = C.select_cards(soup, CARD_SELECTORS, price_re=PRICE_RE,
+                                ad_re=AD_HREF_RE)
     rows, skipped = [], {}
     for card in found:
         row, reason = parse_card(card, location_ENG, rate)

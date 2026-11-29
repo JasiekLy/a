@@ -64,9 +64,16 @@ def last_page(html):
 
 
 # --------------------------------------------------------------- __NEXT_DATA__
-#: keys a listing record carries, used to find it by shape rather than by path
-_ANY = ["price", "rent", "priceValue", "displayPrice", "rentalPrice"]
-_ALL = ["id"]
+#: keys a listing record carries, used to find it by shape rather than by path.
+#: The 2026-11-29 probe showed why `all_keys` must stay empty here: this
+#: platform's records are keyed `pk`, not `id` - its nested `owners` and
+#: `agents` objects use `pk` too - so requiring `id` of every record rejected
+#: the one array that holds the listings, and the parser fell through to the
+#: markup. The price keys alone are selective enough: the other arrays in the
+#: blob are search-form options with nothing but `label` and `value`.
+_ANY = ["price", "rent", "priceValue", "displayPrice", "displayRent",
+        "rentalPrice", "rentIsDisplayed"]
+_ALL = []
 
 
 def _from_next_data(html):
@@ -79,7 +86,7 @@ def _from_next_data(html):
 
 def _row_from_record(rec, location_ENG, cfg):
     """One __NEXT_DATA__ listing dict -> (row, skip_reason)."""
-    title = str(S.get_path(rec, "title", "name", "headline", default="") or "")
+    title = str(S.get_path(rec, "title", "headline", "name", default="") or "")
     type_text = str(S.get_path(rec, "propertyType", "category", "type",
                                default="") or "")
     blob_text = f"{title} {type_text}"
@@ -88,13 +95,18 @@ def _row_from_record(rec, location_ENG, cfg):
     if cfg.get("drop_for_sale") and FOR_SALE_RE.search(blob_text):
         return None, "for_sale_or_mixed"
 
+    # displayRent comes first: on this platform it is the rent as the site
+    # prints it ("K4,000/wk", "$1,200"), while displayPrice on a rental card can
+    # be the sale price of the same unit
     amount = S.parse_amount(S.get_path(
-        rec, "price", "rent", "priceValue", "displayPrice", "rentalPrice", "amount"))
+        rec, "displayRent", "rent", "price", "priceValue", "displayPrice",
+        "rentalPrice", "amount"))
     if amount is None:
         return None, "no_price"
 
     period = (S.get_path(rec, "pricePeriod", "period", "rentalPeriod", "priceType")
-              or S.period_from_text(str(S.get_path(rec, "displayPrice", default=""))))
+              or S.period_from_text(str(S.get_path(
+                  rec, "displayRent", "displayPrice", default=""))))
     rent, reason = S.to_monthly(amount, period, default_period=cfg["default_period"])
     if rent is None:
         return None, reason
@@ -110,9 +122,9 @@ def _row_from_record(rec, location_ENG, cfg):
         size = None                   # a typo or a land area, not a floor size
 
     slug = str(S.get_path(rec, "slug", "url", "link", "path", default="") or "")
-    ad_id = S.get_path(rec, "id", "listingId") or C.listing_id(slug)
-    location = str(S.get_path(rec, "location", "area", "district", "suburb",
-                              "commune", default="") or "")
+    ad_id = S.get_path(rec, "id", "pk", "listingId") or C.listing_id(slug)
+    location = str(S.get_path(rec, "location", "address", "area", "district",
+                              "suburb", "commune", default="") or "")
     desc = " | ".join(p for p in (f"#{ad_id}" if ad_id else "", title,
                                   type_text, location) if p)
     return {

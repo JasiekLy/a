@@ -289,3 +289,74 @@ def test_price_elements_returns_the_innermost_block_only():
 
 def test_find_cards_still_finds_a_price_in_one_string():
     assert len(cards.find_cards(_soup(PAGE))) == 3
+
+
+# ------------------------------- a card that also links the agent and WhatsApp
+# The shape of a real realestate.com.kh / hausples.com.pg card, read off the
+# live pages on 2026-11-29. Each one links the ad, the agent's office page,
+# WhatsApp, Telegram and a phone number. Under the old "exactly one ad link"
+# rule that counted as five ads, so every card read as a results grid and both
+# sites reported seen=0 with 20 cards on the page.
+PLATFORM_PAGE = """
+<html><body>
+<div class="s3-results">
+ <div class="s3-rcard"><a class="s3-cardlink" href="/rent/phnom-penh/1234567-2-bed-apartment-bkk1/">
+      2 Bed Apartment in BKK1</a>
+   <div class="s3-price">$<!-- -->1,200<!-- -->/month</div>
+   <div>2 Bedrooms</div><div>85 m&sup2;</div>
+   <a href="/offices/semchan-reakh-chansemrealestatecomkh-6174/">Chan Sem</a>
+   <a href="https://wa.me/85512345678">WhatsApp</a>
+   <a href="https://t.me/realestatecomkh">Telegram</a>
+   <a href="tel:85512345678">Call</a></div>
+ <div class="s3-rcard"><a class="s3-cardlink" href="/rent/phnom-penh/1234568-1-bed-toul-kork/">
+      1 Bed in Toul Kork</a>
+   <div class="s3-price">$<!-- -->650<!-- -->/month</div>
+   <div>1 Bedroom</div><div>45 m&sup2;</div>
+   <a href="/offices/realestatecomkh-main-account-mls-1/">MLS</a>
+   <a href="https://wa.me/85587654321">WhatsApp</a>
+   <a href="tel:85587654321">Call</a></div>
+</div></body></html>
+"""
+
+
+def test_find_cards_keeps_a_card_that_links_the_agent_and_whatsapp():
+    found = cards.find_cards(_soup(PLATFORM_PAGE))
+    assert len(found) == 2
+    assert [c.get("class") for c in found] == [["s3-rcard"], ["s3-rcard"]]
+
+
+def test_the_ad_link_of_such_a_card_is_the_listing_not_the_agent():
+    found = cards.find_cards(_soup(PLATFORM_PAGE))
+    hrefs = [cards.ad_href(c) for c in found]
+    assert hrefs == ["/rent/phnom-penh/1234567-2-bed-apartment-bkk1/",
+                     "/rent/phnom-penh/1234568-1-bed-toul-kork/"]
+
+
+def test_messaging_and_agent_links_do_not_count_as_ads():
+    for href in ("https://wa.me/85512345678", "https://t.me/realestatecomkh",
+                 "https://www.facebook.com/realestatekh", "tel:85512345678",
+                 "/offices/semchan-reakh-chansemrealestatecomkh-6174/",
+                 "/agents/jane-doe-12345/", "/profile/9988/",
+                 "/advertise-on-realestate/"):
+        assert not cards._is_ad_link(href), href
+
+
+def test_a_grid_is_still_rejected_when_it_holds_several_prices():
+    html = """<div class="grid">
+      <a href="/listing/104821-two-bed">A</a><span>$900/month</span>
+      <a href="/listing/104822-one-bed">B</a><span>$700/month</span></div>"""
+    # the two ads sit in one block with two prices and no inner card wrapper,
+    # so there is no honest card to return
+    assert cards.find_cards(_soup(html)) == []
+
+
+def test_ad_re_lets_a_site_define_its_own_ad_url_shape():
+    # propertyadsja.com links ads as /QPNV - no id, no slug, nothing generic
+    html = """<div class="col-sm-3"><div class="description">
+        <a href="https://www.propertyadsja.com/QPNV">Apartment in Kingston</a>
+        <span>JMD$170K p.m.</span><span>2 bed</span></div></div>"""
+    assert cards.find_cards(_soup(html)) == []
+    ja = re.compile(r"propertyadsja\.com/[A-Z0-9]{3,8}/?$")
+    found = cards.find_cards(_soup(html), ad_re=ja)
+    assert len(found) == 1
+    assert cards.ad_href(found[0], ad_re=ja).endswith("/QPNV")

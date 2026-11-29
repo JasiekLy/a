@@ -83,7 +83,12 @@ PROXY_COUNTRIES = ["AU", "NZ", "SG", "GB", "US"]
 #: month. Caught by test_pg_converts_weekly_price_to_monthly.
 PRICE_RE = re.compile(r"(?:\bPGK\s*|(?<![A-Za-z])K)\s*\d[\d.,]*")
 
+# The first two were read off the live page on 2026-11-29; the rest are guesses
+# kept as a fallback for a reskin. s3-rcard is the card, s3-cardlink the anchor
+# wrapping it.
 CARD_SELECTORS = (
+    "[class*='s3-rcard']",
+    "[class*='s3-cardlink']",
     "div[class*='listing-card']",
     "article[class*='listing']",
     "div[class*='property-card']",

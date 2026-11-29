@@ -80,7 +80,12 @@ PRICE_RE = re.compile(r"(?:US\$|USD|\$)\s*\d[\d.,]*\s*(?:/\s*\w+)?")
 #: Tried in order, then the structure-agnostic finder. None of these was seen on
 #: the real page - they are the shapes this platform's markup is likely to use,
 #: and select_cards rejects any that does not return priced blocks.
+# The first two were read off the live page on 2026-11-29; the rest are guesses
+# kept as a fallback for a reskin. s3-rcard is the card, s3-cardlink the anchor
+# wrapping it.
 CARD_SELECTORS = (
+    "[class*='s3-rcard']",
+    "[class*='s3-cardlink']",
     "div[class*='listing-card']",
     "article[class*='listing']",
     "div[class*='property-card']",

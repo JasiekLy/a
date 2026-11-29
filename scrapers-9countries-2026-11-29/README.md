@@ -85,7 +85,7 @@ packages/_helpers/pipeline.py
 packages/_helpers/natscan.py
 packages/_helpers/nextjs_listings.py
 tools/probe_new_scrapers.py
-test_helpers.py  test_scrapers.py                     # 98 tests, offline
+test_helpers.py  test_scrapers.py                     # 104 tests, offline
 ```
 
 This is one drop rather than six `scrapers-<country>-2026-11-29/` folders
@@ -171,7 +171,7 @@ will drift, and every run prints the rate it used and the currency split.
 
 ## Tests
 
-98 offline tests, no network and no database:
+104 offline tests, no network and no database:
 
 ```
 python3 -m pytest test_helpers.py test_scrapers.py -q
@@ -238,6 +238,42 @@ from each price up through its ancestors with the verdict at each step, the
 card-ish class names in the page, and how many nodes each guessed
 `CARD_SELECTORS` entry matches. That is the output to paste if a probe still
 reports `kept=0` - it says what is there instead of what failed.
+
+### Second run: DO and TT work, and the other four say why they do not
+
+With the text-node bug fixed, `DO` returned 16 of 16 (median 74,400 DOP, every
+size real) and `TT` 12 seen / 4 kept (median 6,500 TTD, skips: 2 commercial,
+1 sale, 5 no bedrooms). The `--diagnose` output then named the cause for each of
+the remaining four, and all four are fixed here:
+
+* **`KH` and `PG`** - the cards were there all along, 20 of them, class
+  `s3-rcard`. The finder threw every one away because the **one-ad-link rule was
+  too strict**: a card on this platform links the ad, the agent's office page,
+  WhatsApp, Telegram and a phone number, so it counted as five ads and read as a
+  results grid. `cards.py` now excludes messaging and agent links
+  (`NON_AD_HOST_RE`, `NON_AD_PATH_RE`), tolerates up to `MAX_CARD_ADS` genuine
+  ad links, and treats a block as a grid only when it holds several ads **and**
+  several prices. `[class*='s3-rcard']` is now the first selector for both.
+* **`KH` and `PG`, second cause** - the listing JSON was being rejected too.
+  `PG` carries 20 records at
+  `props.pageProps.cacheData.results.data.results`, keyed `displayRent`,
+  `address`, `currencySign`, `pk` - and `find_records` was told every record must
+  carry `id`. This platform uses `pk`, so the one array holding the listings
+  failed the test and the parser fell through to the markup. `_ALL` is now empty;
+  the price keys alone are selective enough, because the other arrays in the blob
+  are search-form options with nothing but `label` and `value`.
+* **`JM`** - its ad links are **four-character codes**:
+  `propertyadsja.com/QPNV`. No id, no slug, nothing a generic rule can tell from
+  a section link, so the finder saw no ad anywhere on a page with 33 listings and
+  no block ever became a card. `find_cards`, `select_cards` and `ad_href` now
+  take an `ad_re` override, and `jm_extr` passes its own, which still accepts the
+  `?PropertyID=51201` form in case the site goes back to printing it.
+* **`BS`** - not a parser problem. A plain GET gets **2,563 bytes, status 202, an
+  empty title and zero links**: a challenge or a JS shell. The probe now says so
+  in those words instead of blaming the parser. The only thing that might read
+  that site is the stealth browser the scrapers use, which `dry-test` exercises.
+  If it fails there too, drop `BS` - its sample was the weakest in the batch
+  anyway.
 
 ### Azerbaijan, from the VPS
 

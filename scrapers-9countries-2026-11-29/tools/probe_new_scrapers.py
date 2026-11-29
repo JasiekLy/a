@@ -187,6 +187,17 @@ def probe(code, html, label):
 
     print(f"    parser path: {how}")
     print(f"    cards seen: {seen}   rows kept: {len(rows)}   skipped: {skipped}")
+    if not rows and len(html) < 20000:
+        # bettermcrbahamas.com answers a plain GET with 2.5 KB, status 202, no
+        # title and no links at all. That is a challenge or a JS shell, not a
+        # thin results page, and no parser fix can help it.
+        links = html.count("<a ")
+        print(f"    *** this is not a results page: {len(html):,} bytes, "
+              f"{links} <a> tags. A plain GET cannot read this site - the page "
+              f"is a challenge or a JS shell. Nothing to fix in the parser; the "
+              f"only thing that might read it is the stealth browser the "
+              f"scrapers themselves use, which dry-test exercises. ***")
+        return
     if not rows:
         print(f"    *** kept 0 rows. The parser does not understand this page. "
               f"Fix {module_path} before unpausing. ***")

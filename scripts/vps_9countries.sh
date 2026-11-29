@@ -479,6 +479,27 @@ _AD_HREF_RE = re.compile(
     re.I,
 )
 
+# Links that sit INSIDE a card but are not the ad. Every card on the
+# realestate.com.kh / hausples.com.pg platform carries a WhatsApp link, a
+# Telegram link, a phone link and the agent's office page, and wa.me/447... and
+# /offices/semchan-...-6174/ both look exactly like an ad id to a generic rule.
+# On 2026-11-29 that was why both sites reported seen=0 with 20 cards in front
+# of us: the card held five "ads", so the finder called it a results grid and
+# threw it away.
+NON_AD_HOST_RE = re.compile(
+    r"//(?:[a-z0-9-]+\.)*(?:wa\.me|whatsapp\.com|t\.me|telegram\.(?:me|org)|"
+    r"facebook\.com|fb\.me|messenger\.com|instagram\.com|twitter\.com|x\.com|"
+    r"linkedin\.com|youtube\.com|youtu\.be|pinterest\.[a-z.]+|tiktok\.com|"
+    r"viber\.com|line\.me|maps\.google\.[a-z.]+|goo\.gl)/", re.I)
+
+# sections of a portal that are not an individual ad
+NON_AD_PATH_RE = re.compile(
+    r"/(?:offices?|agents?|agenc(?:y|ies)|brokers?|realtors?|developers?|"
+    r"profiles?|users?|members?|dashboard|login|signin|sign-in|signup|register|"
+    r"account|favou?rites|bookmarks|compare|search|advertise[a-z-]*)(?:/|$|\?)",
+    re.I)
+
+MAX_CARD_ADS = 3         # a card may link the ad, the agent and a contact page
 MAX_CARD_CHARS = 900     # a block longer than this is a container, not a card
 MIN_CARD_CHARS = 12
 MAX_CARDS = 400          # a results page never legitimately holds more
@@ -490,28 +511,42 @@ def _text(node):
     return re.sub(r"\s+", " ", node.get_text(" ", strip=True))
 
 
-def _is_ad_link(href):
+def _is_ad_link(href, ad_re=None):
+    """Does this href point at one listing, as opposed to a nav or contact link?
+
+    ``ad_re`` overrides the generic shape for a site whose ad URLs do not carry
+    an id or a slug at all: propertyadsja.com links its ads as
+    ``propertyadsja.com/QPNV``, a four-character code, which no generic rule can
+    tell from a section link - so JM passes its own pattern rather than this
+    module guessing.
+    """
     if not href:
         return False
     href = str(href)
-    if href.startswith(("#", "mailto:", "tel:", "javascript:")):
+    if href.startswith(("#", "mailto:", "tel:", "javascript:", "sms:", "data:")):
+        return False
+    if NON_AD_HOST_RE.search(href):
+        return False
+    if ad_re is not None:
+        return bool(ad_re.search(href))
+    if NON_AD_PATH_RE.search(href.split("?")[0]):
         return False
     return bool(_AD_HREF_RE.search(href))
 
 
-def ad_href(card):
+def ad_href(card, ad_re=None):
     """The ad's own URL from inside a card, or None.
 
     Picks the first link that looks like an ad rather than navigation, which is
     what the ``#<id>`` prefix of the description is built from.
     """
     for a in card.find_all("a", href=True):
-        if _is_ad_link(a["href"]):
+        if _is_ad_link(a["href"], ad_re):
             return a["href"]
     return None
 
 
-def _ad_hrefs(node):
+def _ad_hrefs(node, ad_re=None):
     """Distinct ad URLs inside a block.
 
     Distinct matters: a card normally links the same ad twice, once from the
@@ -520,7 +555,7 @@ def _ad_hrefs(node):
     out = []
     for a in node.find_all("a", href=True):
         href = str(a["href"]).split("#")[0]
-        if _is_ad_link(href) and href not in out:
+        if _is_ad_link(href, ad_re) and href not in out:
             out.append(href)
     return out
 
@@ -595,22 +630,35 @@ def _price_elements(soup, price_re):
     return out
 
 
-def find_cards(soup, price_re=PRICE_RE, require_room=False, room_re=ROOM_RE):
+def find_cards(soup, price_re=PRICE_RE, require_room=False, room_re=ROOM_RE,
+               ad_re=None):
     """Every listing card on the page, as bs4 elements, in document order.
 
-    A card is the smallest ancestor of a price that links to exactly ONE ad and is
-    under ``MAX_CARD_CHARS`` of text. The price itself is located by
+    A card is the smallest ancestor of a price that links to at least one ad, at
+    most ``MAX_CARD_ADS`` of them, and is under ``MAX_CARD_CHARS`` of text. The price itself is located by
     ``_price_elements``, which matches an element's whole text rather than a
     single text node - see there for why that distinction decides whether this
     function returns anything at all on a React-rendered page.
 
-    The one-ad rule is what keeps this honest. A "Rentals from $500" banner has no
-    ad link of its own, so the climb would otherwise run all the way to <body>,
-    which does contain ad links - and the whole page would come back as a single
-    card, swallowing every real listing. As soon as a block holds two different
-    ads it is a grid, not a card, so we stop climbing and that price yields
-    nothing. This also makes nesting impossible, so no de-duplication of parents
-    and children is needed.
+    Two things keep this honest. A "Rentals from $500" banner has no ad link of
+    its own, so the climb would otherwise run all the way to <body>, which does
+    contain ad links - and the whole page would come back as a single card,
+    swallowing every real listing. The text cap stops that climb, and a block
+    holding more than ``MAX_CARD_ADS`` distinct ads is a grid rather than a card.
+
+    More than one ad link is only tolerated while the block still shows a single
+    price: one card, one rent. Two ads and two prices is a grid, which is what
+    stops the banner climb in a short page where the text cap alone would not.
+
+    It was exactly ONE ad until 2026-11-29, which was too strict and silently
+    threw away every card on two of the six sites: a card on the
+    realestate.com.kh / hausples.com.pg platform links the ad, the agent's
+    office, WhatsApp, Telegram and a phone number, so it counted as five ads and
+    read as a grid. The messaging and agent links are now excluded by
+    ``NON_AD_HOST_RE`` and ``NON_AD_PATH_RE``, and a small count of genuine ad
+    links is tolerated. Stopping at the FIRST ancestor that holds an ad link
+    still keeps the result innermost, so parents and children cannot both be
+    returned.
 
     ``require_room=True`` also demands a bedroom-ish string in the block, which
     cuts parking spaces and marketing panels.
@@ -623,13 +671,15 @@ def find_cards(soup, price_re=PRICE_RE, require_room=False, room_re=ROOM_RE):
             text = _text(node)
             if len(text) > MAX_CARD_CHARS:
                 break
-            hrefs = _ad_hrefs(node)
-            if len(hrefs) > 1:
+            hrefs = _ad_hrefs(node, ad_re)
+            if len(hrefs) > MAX_CARD_ADS:
                 break                      # a results grid, not a card
+            if len(hrefs) > 1 and len(price_re.findall(text)) > 1:
+                break                      # several ads AND several prices: a grid
             if hrefs and len(text) >= MIN_CARD_CHARS:
                 if not require_room or room_re.search(text):
                     card = node
-                break                      # one ad: this is the card, or nothing
+                break                      # this is the card, or nothing
             node = node.parent
         if card is None:
             continue
@@ -643,7 +693,8 @@ def find_cards(soup, price_re=PRICE_RE, require_room=False, room_re=ROOM_RE):
     return found
 
 
-def select_cards(soup, selectors, price_re=PRICE_RE, require_room=False):
+def select_cards(soup, selectors, price_re=PRICE_RE, require_room=False,
+                 ad_re=None):
     """Cards from the first selector that yields a plausible grid, else the heuristic.
 
     ``selectors`` is an ordered tuple of CSS guesses. Each is tried and accepted
@@ -662,7 +713,8 @@ def select_cards(soup, selectors, price_re=PRICE_RE, require_room=False):
         priced = [n for n in nodes if price_re.search(_text(n))]
         if len(priced) >= 2:
             return priced, sel
-    return find_cards(soup, price_re=price_re, require_room=require_room), "heuristic"
+    return (find_cards(soup, price_re=price_re, require_room=require_room,
+                       ad_re=ad_re), "heuristic")
 
 
 def field(card, *patterns, flags=re.I):
@@ -1124,9 +1176,16 @@ def last_page(html):
 
 
 # --------------------------------------------------------------- __NEXT_DATA__
-#: keys a listing record carries, used to find it by shape rather than by path
-_ANY = ["price", "rent", "priceValue", "displayPrice", "rentalPrice"]
-_ALL = ["id"]
+#: keys a listing record carries, used to find it by shape rather than by path.
+#: The 2026-11-29 probe showed why `all_keys` must stay empty here: this
+#: platform's records are keyed `pk`, not `id` - its nested `owners` and
+#: `agents` objects use `pk` too - so requiring `id` of every record rejected
+#: the one array that holds the listings, and the parser fell through to the
+#: markup. The price keys alone are selective enough: the other arrays in the
+#: blob are search-form options with nothing but `label` and `value`.
+_ANY = ["price", "rent", "priceValue", "displayPrice", "displayRent",
+        "rentalPrice", "rentIsDisplayed"]
+_ALL = []
 
 
 def _from_next_data(html):
@@ -1139,7 +1198,7 @@ def _from_next_data(html):
 
 def _row_from_record(rec, location_ENG, cfg):
     """One __NEXT_DATA__ listing dict -> (row, skip_reason)."""
-    title = str(S.get_path(rec, "title", "name", "headline", default="") or "")
+    title = str(S.get_path(rec, "title", "headline", "name", default="") or "")
     type_text = str(S.get_path(rec, "propertyType", "category", "type",
                                default="") or "")
     blob_text = f"{title} {type_text}"
@@ -1148,13 +1207,18 @@ def _row_from_record(rec, location_ENG, cfg):
     if cfg.get("drop_for_sale") and FOR_SALE_RE.search(blob_text):
         return None, "for_sale_or_mixed"
 
+    # displayRent comes first: on this platform it is the rent as the site
+    # prints it ("K4,000/wk", "$1,200"), while displayPrice on a rental card can
+    # be the sale price of the same unit
     amount = S.parse_amount(S.get_path(
-        rec, "price", "rent", "priceValue", "displayPrice", "rentalPrice", "amount"))
+        rec, "displayRent", "rent", "price", "priceValue", "displayPrice",
+        "rentalPrice", "amount"))
     if amount is None:
         return None, "no_price"
 
     period = (S.get_path(rec, "pricePeriod", "period", "rentalPeriod", "priceType")
-              or S.period_from_text(str(S.get_path(rec, "displayPrice", default=""))))
+              or S.period_from_text(str(S.get_path(
+                  rec, "displayRent", "displayPrice", default=""))))
     rent, reason = S.to_monthly(amount, period, default_period=cfg["default_period"])
     if rent is None:
         return None, reason
@@ -1170,9 +1234,9 @@ def _row_from_record(rec, location_ENG, cfg):
         size = None                   # a typo or a land area, not a floor size
 
     slug = str(S.get_path(rec, "slug", "url", "link", "path", default="") or "")
-    ad_id = S.get_path(rec, "id", "listingId") or C.listing_id(slug)
-    location = str(S.get_path(rec, "location", "area", "district", "suburb",
-                              "commune", default="") or "")
+    ad_id = S.get_path(rec, "id", "pk", "listingId") or C.listing_id(slug)
+    location = str(S.get_path(rec, "location", "address", "area", "district",
+                              "suburb", "commune", default="") or "")
     desc = " | ".join(p for p in (f"#{ad_id}" if ad_id else "", title,
                                   type_text, location) if p)
     return {
@@ -1375,7 +1439,12 @@ PRICE_RE = re.compile(r"(?:US\$|USD|\$)\s*\d[\d.,]*\s*(?:/\s*\w+)?")
 #: Tried in order, then the structure-agnostic finder. None of these was seen on
 #: the real page - they are the shapes this platform's markup is likely to use,
 #: and select_cards rejects any that does not return priced blocks.
+# The first two were read off the live page on 2026-11-29; the rest are guesses
+# kept as a fallback for a reskin. s3-rcard is the card, s3-cardlink the anchor
+# wrapping it.
 CARD_SELECTORS = (
+    "[class*='s3-rcard']",
+    "[class*='s3-cardlink']",
     "div[class*='listing-card']",
     "article[class*='listing']",
     "div[class*='property-card']",
@@ -1582,7 +1651,12 @@ PROXY_COUNTRIES = ["AU", "NZ", "SG", "GB", "US"]
 #: month. Caught by test_pg_converts_weekly_price_to_monthly.
 PRICE_RE = re.compile(r"(?:\bPGK\s*|(?<![A-Za-z])K)\s*\d[\d.,]*")
 
+# The first two were read off the live page on 2026-11-29; the rest are guesses
+# kept as a fallback for a reskin. s3-rcard is the card, s3-cardlink the anchor
+# wrapping it.
 CARD_SELECTORS = (
+    "[class*='s3-rcard']",
+    "[class*='s3-cardlink']",
     "div[class*='listing-card']",
     "article[class*='listing']",
     "div[class*='property-card']",
@@ -2331,10 +2405,24 @@ _JMD_RE = re.compile(r"\b(?:JMD\$?|J\$)\s*[\d.]", re.I)
 _TOTAL_RE = re.compile(r"([\d,]+)\s+listings?\s+found", re.I)
 
 CARD_SELECTORS = (
+    "div[class*='thumbnail']",
+    "div[class*='description']",
     "div[class*='listing']",
     "div[class*='property']",
     "table tr[class*='row']",
 )
+
+#: This site links an ad as https://www.propertyadsja.com/QPNV - a four-character
+#: code, no id and no slug, which the generic rule in cards.py cannot tell from a
+#: section link. On 2026-11-29 that was why the card finder reported seen=0 on a
+#: page holding 33 listings: it saw no ad link anywhere, so no block ever became
+#: a card. The ASP pages (search.asp, login.asp, index.asp) and the anchors are
+#: excluded by requiring the code to be the whole last segment.
+#: The query-string form is kept because an ad is also reachable as
+#: property.asp?PropertyID=51201, and a reskin could go back to printing it.
+AD_HREF_RE = re.compile(
+    r"[?&][A-Za-z_]*[Ii][Dd]=\d{2,}"       # ?PropertyID=51201, any casing
+    r"|(?:^|propertyadsja\.com)/(?!.*\.asp)[A-Z0-9]{3,10}/?$")
 
 
 class Settings:
@@ -2432,7 +2520,7 @@ def parse_card(card, location_ENG, rate):
     if rooms is None:
         return None, "no_bedrooms"
 
-    href = C.ad_href(card)
+    href = C.ad_href(card, ad_re=AD_HREF_RE)
     ad_id = C.listing_id(href)
     desc = " | ".join(p for p in (f"#{ad_id}" if ad_id else "", text) if p)
     return {
@@ -2450,7 +2538,8 @@ def parse_page(html, location_ENG, rate):
     from bs4 import BeautifulSoup
 
     soup = BeautifulSoup(html, "html.parser")
-    found, how = C.select_cards(soup, CARD_SELECTORS, price_re=PRICE_RE)
+    found, how = C.select_cards(soup, CARD_SELECTORS, price_re=PRICE_RE,
+                                ad_re=AD_HREF_RE)
     rows, skipped = [], {}
     for card in found:
         row, reason = parse_card(card, location_ENG, rate)
@@ -3339,6 +3428,17 @@ def probe(code, html, label):
 
     print(f"    parser path: {how}")
     print(f"    cards seen: {seen}   rows kept: {len(rows)}   skipped: {skipped}")
+    if not rows and len(html) < 20000:
+        # bettermcrbahamas.com answers a plain GET with 2.5 KB, status 202, no
+        # title and no links at all. That is a challenge or a JS shell, not a
+        # thin results page, and no parser fix can help it.
+        links = html.count("<a ")
+        print(f"    *** this is not a results page: {len(html):,} bytes, "
+              f"{links} <a> tags. A plain GET cannot read this site - the page "
+              f"is a challenge or a JS shell. Nothing to fix in the parser; the "
+              f"only thing that might read it is the stealth browser the "
+              f"scrapers themselves use, which dry-test exercises. ***")
+        return
     if not rows:
         print(f"    *** kept 0 rows. The parser does not understand this page. "
               f"Fix {module_path} before unpausing. ***")
@@ -3857,6 +3957,77 @@ def test_price_elements_returns_the_innermost_block_only():
 
 def test_find_cards_still_finds_a_price_in_one_string():
     assert len(cards.find_cards(_soup(PAGE))) == 3
+
+
+# ------------------------------- a card that also links the agent and WhatsApp
+# The shape of a real realestate.com.kh / hausples.com.pg card, read off the
+# live pages on 2026-11-29. Each one links the ad, the agent's office page,
+# WhatsApp, Telegram and a phone number. Under the old "exactly one ad link"
+# rule that counted as five ads, so every card read as a results grid and both
+# sites reported seen=0 with 20 cards on the page.
+PLATFORM_PAGE = """
+<html><body>
+<div class="s3-results">
+ <div class="s3-rcard"><a class="s3-cardlink" href="/rent/phnom-penh/1234567-2-bed-apartment-bkk1/">
+      2 Bed Apartment in BKK1</a>
+   <div class="s3-price">$<!-- -->1,200<!-- -->/month</div>
+   <div>2 Bedrooms</div><div>85 m&sup2;</div>
+   <a href="/offices/semchan-reakh-chansemrealestatecomkh-6174/">Chan Sem</a>
+   <a href="https://wa.me/85512345678">WhatsApp</a>
+   <a href="https://t.me/realestatecomkh">Telegram</a>
+   <a href="tel:85512345678">Call</a></div>
+ <div class="s3-rcard"><a class="s3-cardlink" href="/rent/phnom-penh/1234568-1-bed-toul-kork/">
+      1 Bed in Toul Kork</a>
+   <div class="s3-price">$<!-- -->650<!-- -->/month</div>
+   <div>1 Bedroom</div><div>45 m&sup2;</div>
+   <a href="/offices/realestatecomkh-main-account-mls-1/">MLS</a>
+   <a href="https://wa.me/85587654321">WhatsApp</a>
+   <a href="tel:85587654321">Call</a></div>
+</div></body></html>
+"""
+
+
+def test_find_cards_keeps_a_card_that_links_the_agent_and_whatsapp():
+    found = cards.find_cards(_soup(PLATFORM_PAGE))
+    assert len(found) == 2
+    assert [c.get("class") for c in found] == [["s3-rcard"], ["s3-rcard"]]
+
+
+def test_the_ad_link_of_such_a_card_is_the_listing_not_the_agent():
+    found = cards.find_cards(_soup(PLATFORM_PAGE))
+    hrefs = [cards.ad_href(c) for c in found]
+    assert hrefs == ["/rent/phnom-penh/1234567-2-bed-apartment-bkk1/",
+                     "/rent/phnom-penh/1234568-1-bed-toul-kork/"]
+
+
+def test_messaging_and_agent_links_do_not_count_as_ads():
+    for href in ("https://wa.me/85512345678", "https://t.me/realestatecomkh",
+                 "https://www.facebook.com/realestatekh", "tel:85512345678",
+                 "/offices/semchan-reakh-chansemrealestatecomkh-6174/",
+                 "/agents/jane-doe-12345/", "/profile/9988/",
+                 "/advertise-on-realestate/"):
+        assert not cards._is_ad_link(href), href
+
+
+def test_a_grid_is_still_rejected_when_it_holds_several_prices():
+    html = """<div class="grid">
+      <a href="/listing/104821-two-bed">A</a><span>$900/month</span>
+      <a href="/listing/104822-one-bed">B</a><span>$700/month</span></div>"""
+    # the two ads sit in one block with two prices and no inner card wrapper,
+    # so there is no honest card to return
+    assert cards.find_cards(_soup(html)) == []
+
+
+def test_ad_re_lets_a_site_define_its_own_ad_url_shape():
+    # propertyadsja.com links ads as /QPNV - no id, no slug, nothing generic
+    html = """<div class="col-sm-3"><div class="description">
+        <a href="https://www.propertyadsja.com/QPNV">Apartment in Kingston</a>
+        <span>JMD$170K p.m.</span><span>2 bed</span></div></div>"""
+    assert cards.find_cards(_soup(html)) == []
+    ja = re.compile(r"propertyadsja\.com/[A-Z0-9]{3,8}/?$")
+    found = cards.find_cards(_soup(html), ad_re=ja)
+    assert len(found) == 1
+    assert cards.ad_href(found[0], ad_re=ja).endswith("/QPNV")
 __TEST_HELPERS_EOF__
 
   mkdir -p "$WORK/tests_9countries"
@@ -4058,6 +4229,7 @@ def test_do_converts_usd_to_dop_and_keeps_dop():
     assert seen == 4 and len(rows) == 4
     assert stats == {"DOP": 2, "USD": 2}
 
+    ids = [(re.search(r"#(\d+)", r["description"]), r) for r in rows]
     by_id = {re.search(r"#(\d+)", r["description"]).group(1): r for r in rows}
     assert by_id["88101"]["rent"] == 42000.0                  # RD$ kept as is
     assert by_id["88102"]["rent"] == pytest.approx(1350 * 62.0)
@@ -4255,6 +4427,9 @@ JM_PAGE = """
     <span>Kingston 6</span><span>JMD$90K p.m.</span></div>
   <div class="listing"><a href="/property.asp?PropertyID=51203">3 bed Apartment for Rent</a>
     <span>The Lofts</span><span>USD$3.6K p.m.</span></div>
+  <!-- the form the live page actually uses: a four-character code, no id -->
+  <div class="listing"><a href="https://www.propertyadsja.com/QPNV">2 bed Apartment for Rent</a>
+    <span>Barbican, Kingston / St Andrew</span><span>JMD$132K p.m.</span></div>
 </div>
 </body></html>
 """
@@ -4263,8 +4438,9 @@ JM_RATE = 155.0
 
 def test_jm_reads_the_k_magnitude_suffix():
     rows, seen, skipped, how = JM.parse_page(JM_PAGE, "Kingston", JM_RATE)
-    assert seen == 3 and len(rows) == 3
-    by_id = {re.search(r"#(\d+)", r["description"]).group(1): r for r in rows}
+    assert seen == 4 and len(rows) == 4
+    ids = [(re.search(r"#(\d+)", r["description"]), r) for r in rows]
+    by_id = {m.group(1): r for m, r in ids if m}   # the QPNV row has no number
     # "JMD$170K" is 170,000 - not 170
     assert by_id["51201"]["rent"] == 170000.0
     assert by_id["51202"]["rent"] == 90000.0
@@ -4276,6 +4452,16 @@ def test_jm_without_the_magnitude_flag_the_price_would_be_1000x_too_low():
     from packages._helpers import structured as S
     assert S.parse_amount("JMD$170K p.m.") == 170.0           # flag off
     assert S.parse_amount("JMD$170K p.m.", magnitude=True) == 170000.0
+
+
+def test_jm_finds_the_short_code_ad_links_the_live_page_uses():
+    # propertyadsja.com/QPNV: no id, no slug. The generic rule in cards.py cannot
+    # see it, which is why this scraper passes its own AD_HREF_RE.
+    rows, seen, _, _ = JM.parse_page(JM_PAGE, "Kingston", JM_RATE)
+    assert seen == 4
+    assert any(r["description"].startswith("#QPNV") for r in rows)
+    assert not JM.AD_HREF_RE.search("/search.asp?SearchParish=1")
+    assert not JM.AD_HREF_RE.search("login.asp")
 
 
 def test_jm_listing_id_comes_from_the_asp_query_string():

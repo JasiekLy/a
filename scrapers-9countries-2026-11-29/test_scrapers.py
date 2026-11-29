@@ -195,6 +195,7 @@ def test_do_converts_usd_to_dop_and_keeps_dop():
     assert seen == 4 and len(rows) == 4
     assert stats == {"DOP": 2, "USD": 2}
 
+    ids = [(re.search(r"#(\d+)", r["description"]), r) for r in rows]
     by_id = {re.search(r"#(\d+)", r["description"]).group(1): r for r in rows}
     assert by_id["88101"]["rent"] == 42000.0                  # RD$ kept as is
     assert by_id["88102"]["rent"] == pytest.approx(1350 * 62.0)
@@ -392,6 +393,9 @@ JM_PAGE = """
     <span>Kingston 6</span><span>JMD$90K p.m.</span></div>
   <div class="listing"><a href="/property.asp?PropertyID=51203">3 bed Apartment for Rent</a>
     <span>The Lofts</span><span>USD$3.6K p.m.</span></div>
+  <!-- the form the live page actually uses: a four-character code, no id -->
+  <div class="listing"><a href="https://www.propertyadsja.com/QPNV">2 bed Apartment for Rent</a>
+    <span>Barbican, Kingston / St Andrew</span><span>JMD$132K p.m.</span></div>
 </div>
 </body></html>
 """
@@ -400,8 +404,9 @@ JM_RATE = 155.0
 
 def test_jm_reads_the_k_magnitude_suffix():
     rows, seen, skipped, how = JM.parse_page(JM_PAGE, "Kingston", JM_RATE)
-    assert seen == 3 and len(rows) == 3
-    by_id = {re.search(r"#(\d+)", r["description"]).group(1): r for r in rows}
+    assert seen == 4 and len(rows) == 4
+    ids = [(re.search(r"#(\d+)", r["description"]), r) for r in rows]
+    by_id = {m.group(1): r for m, r in ids if m}   # the QPNV row has no number
     # "JMD$170K" is 170,000 - not 170
     assert by_id["51201"]["rent"] == 170000.0
     assert by_id["51202"]["rent"] == 90000.0
@@ -413,6 +418,16 @@ def test_jm_without_the_magnitude_flag_the_price_would_be_1000x_too_low():
     from packages._helpers import structured as S
     assert S.parse_amount("JMD$170K p.m.") == 170.0           # flag off
     assert S.parse_amount("JMD$170K p.m.", magnitude=True) == 170000.0
+
+
+def test_jm_finds_the_short_code_ad_links_the_live_page_uses():
+    # propertyadsja.com/QPNV: no id, no slug. The generic rule in cards.py cannot
+    # see it, which is why this scraper passes its own AD_HREF_RE.
+    rows, seen, _, _ = JM.parse_page(JM_PAGE, "Kingston", JM_RATE)
+    assert seen == 4
+    assert any(r["description"].startswith("#QPNV") for r in rows)
+    assert not JM.AD_HREF_RE.search("/search.asp?SearchParish=1")
+    assert not JM.AD_HREF_RE.search("login.asp")
 
 
 def test_jm_listing_id_comes_from_the_asp_query_string():
