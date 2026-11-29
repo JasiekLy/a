@@ -166,9 +166,17 @@ def _row_from_card(card, location_ENG, cfg):
     size = S.parse_area_sqm(text)
     if size is not None and not (SIZE_MIN <= size <= SIZE_MAX):
         size = None                   # let fill_sizes infer rather than drop the ad
-    href = C.ad_href(card)
+    href = C.ad_href(card) or ""
     ad_id = C.listing_id(href)
+    # A /new-developments/ card is one unit type in a building the developer is
+    # letting, not a single ad - usually serviced or luxury, which pulls a
+    # city median up. It carries a real bedroom count, a real size and a real
+    # rent, so it is kept rather than thrown away, but it is marked so the rows
+    # can be told apart later. Port Moresby's first page is mostly these.
+    project = "/new-developments/" in href
     desc = f"#{ad_id} | {text}" if ad_id else text
+    if project:
+        desc = f"[project] {desc}"
     return {
         "city": location_ENG.upper(),
         "description": desc[:1000],

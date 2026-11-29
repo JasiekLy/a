@@ -141,9 +141,21 @@ def _page_url(page):
     return BASE if page <= 1 else f"{BASE}?page={page}"
 
 
+#: corotos mixes categories: a card in /inmuebles-en-alquiler/ can still be a
+#: sale, and a sale price stored as a monthly rent is the worst single error this
+#: batch can make (the 2026-11-29 probe saw one card at RD$15,562,000, which the
+#: bounds dropped). A card that says "venta" and never says "alquil-" is skipped
+#: and counted; the bounds stay as the backstop for the rest.
+_SALE_ES_RE = re.compile(r"\b(?:en\s+venta|venta|se\s+vende|vendo)\b", re.I)
+_RENT_ES_RE = re.compile(r"\balquil", re.I)
+
+
 def parse_card(card, rate):
     """One card -> (row with ``_location``, skip_reason). Exactly one is None."""
     text = C.describe(card, limit=600)
+
+    if _SALE_ES_RE.search(text) and not _RENT_ES_RE.search(text):
+        return None, "for_sale"
 
     price_text = C.field(card, PRICE_RE)
     if not price_text:

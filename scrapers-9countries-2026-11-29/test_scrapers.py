@@ -529,3 +529,51 @@ def test_extract_fails_loudly_on_zero_rows(mod):
     assert "P.save" in inspect.getsource(mod.extract)
     with pytest.raises(RuntimeError):
         P.save([], mod.CODE, "Nowhere", {}, source="test")
+
+
+# ------------------------------------- what the 2026-11-29 live probe turned up
+def test_do_skips_a_sale_card_that_wandered_into_the_rental_category():
+    html = """<html><body>
+      <div class="listing-card"><a href="/apartamento-en-venta-naco-9911">x</a>
+        <span>Apartamento en Venta, Naco RD$ 15,562,000 3 habs 180 m&sup2;</span></div>
+      <div class="listing-card"><a href="/alquilo-apto-gazcue-9912">y</a>
+        <span>Alquilo Apartamento, Gazcue RD$ 35,000 Alquiler 1 hab 78 m&sup2;</span></div>
+      </body></html>"""
+    stats = {}
+    rows, seen, skipped, _ = DO._parse_page_factory(DO_RATE, stats)(html)
+    assert seen == 2
+    assert skipped.get("for_sale") == 1
+    assert len(rows) == 1 and rows[0]["rent"] == 35000.0
+
+
+def test_do_keeps_a_card_that_says_both_venta_and_alquiler():
+    # agencies print "Venta y Alquiler" in their own name; the rent is still real
+    html = """<html><body>
+      <div class="listing-card"><a href="/alquilo-apto-piantini-9913">x</a>
+        <span>Inmobiliaria Venta y Alquiler RD$ 42,000 Alquiler 2 habs 90 m&sup2;</span></div>
+      <div class="listing-card"><a href="/alquilo-apto-naco-9914">y</a>
+        <span>Alquiler Apartamento Naco RD$ 50,000 Alquiler 2 habs 95 m&sup2;</span></div>
+      </body></html>"""
+    rows, _, skipped, _ = DO._parse_page_factory(DO_RATE, {})(html)
+    assert "for_sale" not in skipped
+    assert len(rows) == 2
+
+
+def test_pg_marks_a_new_development_card_as_a_project():
+    # Port Moresby's first page is mostly these: one unit type in a building the
+    # developer lets, kept but labelled, because they skew a city median up
+    html = """<html><body><div class="s3-results">
+      <div class="s3-rcard"><a href="/new-developments/pagahill-paradise-apartments/">
+          Pagahill Paradise Apartments</a>
+        <span>Ready to Move In K4,000/wk 3 Bedrooms 120 m&sup2;</span></div>
+      <div class="s3-rcard"><a href="/rent/port-moresby/104821-two-bed-flat/">
+          Two bed flat</a>
+        <span>K1,500/wk 2 Bedrooms 68 m&sup2;</span></div>
+      </div></body></html>"""
+    rows, seen, _, how = NL.parse_page(html, "Port Moresby", PG.CFG)
+    assert seen == 2 and len(rows) == 2
+    marked = [r for r in rows if r["description"].startswith("[project]")]
+    assert len(marked) == 1
+    assert "pagahill" in marked[0]["description"]
+    # and it is still a real row: K4,000 a week is K17,333 a month
+    assert marked[0]["rent"] == pytest.approx(4000 * 52 / 12, abs=1)

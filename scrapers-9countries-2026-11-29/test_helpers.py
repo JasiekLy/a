@@ -360,3 +360,25 @@ def test_ad_re_lets_a_site_define_its_own_ad_url_shape():
     found = cards.find_cards(_soup(html), ad_re=ja)
     assert len(found) == 1
     assert cards.ad_href(found[0], ad_re=ja).endswith("/QPNV")
+
+
+# ------------------------------------------- descriptions must not drift on us
+def test_describe_strips_text_that_changes_while_the_ad_does_not():
+    # the real shape of a realestate.com.kh card, 2026-11-29
+    html = """<li class="s3-rcard"><a href="/rent/phnom-penh/269698-twin-villa/">x</a>
+      <span>&lsaquo; &rsaquo; 1/3 1 week, 3 days ago Featured Price Negotiable
+      $1,900 Brand-New Twin Modern Villa 184 m2 4 Bedrooms</span></li>"""
+    desc = cards.describe(cards.find_cards(_soup(html))[0])
+    # the carousel counter, the relative age and the badge are gone
+    for gone in ("1 week", "ago", "Featured", "1/3", "‹"):
+        assert gone not in desc, gone
+    # everything that describes the property survives
+    for kept in ("$1,900", "Brand-New Twin Modern Villa", "184 m2", "4 Bedrooms"):
+        assert kept in desc, kept
+
+
+def test_describe_leaves_a_stable_card_alone():
+    html = """<li><a href="/listing/104821-two-bed">Two bed flat</a>
+              <span>US$ 850/Mes 2 Habitaciones 69 Mt2</span></li>"""
+    desc = cards.describe(cards.find_cards(_soup(html))[0])
+    assert desc == "Two bed flat US$ 850/Mes 2 Habitaciones 69 Mt2"

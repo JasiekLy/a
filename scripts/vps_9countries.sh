@@ -735,9 +735,31 @@ def field(card, *patterns, flags=re.I):
     return None
 
 
+# Text that is on the card but is not about the property, and - this is the
+# point - CHANGES while the ad does not. The one-month duplicate check in
+# pipeline.load compares the description, so "1 week, 3 days ago" baked into it
+# makes the same ad look like a new ad on next week's run. Seen on the live
+# realestate.com.kh cards on 2026-11-29: "‹ › 1/3 1 week, 3 days ago Featured
+# Price Negotiable $1,900 Brand-New Twin Modern Villa".
+_VOLATILE_RE = re.compile(
+    r"\b\d+\s*(?:second|minute|hour|day|week|month|year)s?(?:\s*,\s*"
+    r"\d+\s*(?:second|minute|hour|day|week|month|year)s?)*\s+ago\b"   # 1 week, 3 days ago
+    r"|\bjust\s+now\b|\b(?:yesterday|today)\b"
+    r"|[‹›«»]|\b\d{1,2}\s*/\s*\d{1,2}\b(?!\s*(?:m|ft|sq))"          # ‹ › 1/3 carousel
+    r"|\b(?:featured|highlighted|promoted|sponsored|premium|urgent|"
+    r"new\s+listing|hot\s+deal|verified|360°?)\b",
+    re.I)
+
+
 def describe(card, limit=240):
-    """The card's visible text, squeezed, for the description column."""
-    return _text(card)[:limit]
+    """The card's visible text, squeezed, for the description column.
+
+    Carousel counters, "Featured" badges and relative ages are stripped: they
+    say nothing about the property and they change on their own, which would
+    defeat the one-month duplicate check that compares this text.
+    """
+    text = _VOLATILE_RE.sub(" ", _text(card))
+    return re.sub(r"\s{2,}", " ", text).strip()[:limit]
 __CARDS_EOF__
 
   mkdir -p "$WORK/packages/_helpers"
@@ -1278,9 +1300,17 @@ def _row_from_card(card, location_ENG, cfg):
     size = S.parse_area_sqm(text)
     if size is not None and not (SIZE_MIN <= size <= SIZE_MAX):
         size = None                   # let fill_sizes infer rather than drop the ad
-    href = C.ad_href(card)
+    href = C.ad_href(card) or ""
     ad_id = C.listing_id(href)
+    # A /new-developments/ card is one unit type in a building the developer is
+    # letting, not a single ad - usually serviced or luxury, which pulls a
+    # city median up. It carries a real bedroom count, a real size and a real
+    # rent, so it is kept rather than thrown away, but it is marked so the rows
+    # can be told apart later. Port Moresby's first page is mostly these.
+    project = "/new-developments/" in href
     desc = f"#{ad_id} | {text}" if ad_id else text
+    if project:
+        desc = f"[project] {desc}"
     return {
         "city": location_ENG.upper(),
         "description": desc[:1000],
@@ -1915,9 +1945,21 @@ def _page_url(page):
     return BASE if page <= 1 else f"{BASE}?page={page}"
 
 
+#: corotos mixes categories: a card in /inmuebles-en-alquiler/ can still be a
+#: sale, and a sale price stored as a monthly rent is the worst single error this
+#: batch can make (the 2026-11-29 probe saw one card at RD$15,562,000, which the
+#: bounds dropped). A card that says "venta" and never says "alquil-" is skipped
+#: and counted; the bounds stay as the backstop for the rest.
+_SALE_ES_RE = re.compile(r"\b(?:en\s+venta|venta|se\s+vende|vendo)\b", re.I)
+_RENT_ES_RE = re.compile(r"\balquil", re.I)
+
+
 def parse_card(card, rate):
     """One card -> (row with ``_location``, skip_reason). Exactly one is None."""
     text = C.describe(card, limit=600)
+
+    if _SALE_ES_RE.search(text) and not _RENT_ES_RE.search(text):
+        return None, "for_sale"
 
     price_text = C.field(card, PRICE_RE)
     if not price_text:
@@ -3456,9 +3498,13 @@ def probe(code, html, label):
           + (f", median {sorted(sizes)[len(sizes) // 2]:,.0f} m2" if sizes else ""))
     print(f"    rooms seen: "
           f"{sorted({r['rooms'] for r in rows})}")
-    for row in rows[:3]:
+    # 170 characters, not 90: the rental PERIOD is the highest-risk field in this
+    # batch (PG is weekly, BS mixes daily in) and it is only visible in the card
+    # text, so the sample has to be long enough to show "K4,000/wk".
+    for row in rows[:4]:
         print(f"      rent={row['rent']:>12,.0f}  rooms={row['rooms']}  "
-              f"size={row['size']}  {row['description'][:90]!r}")
+              f"size={row['size']}")
+        print(f"            {row['description'][:170]!r}")
 
 
 # ----------------------------------------------------------------- diagnose
@@ -4028,6 +4074,28 @@ def test_ad_re_lets_a_site_define_its_own_ad_url_shape():
     found = cards.find_cards(_soup(html), ad_re=ja)
     assert len(found) == 1
     assert cards.ad_href(found[0], ad_re=ja).endswith("/QPNV")
+
+
+# ------------------------------------------- descriptions must not drift on us
+def test_describe_strips_text_that_changes_while_the_ad_does_not():
+    # the real shape of a realestate.com.kh card, 2026-11-29
+    html = """<li class="s3-rcard"><a href="/rent/phnom-penh/269698-twin-villa/">x</a>
+      <span>&lsaquo; &rsaquo; 1/3 1 week, 3 days ago Featured Price Negotiable
+      $1,900 Brand-New Twin Modern Villa 184 m2 4 Bedrooms</span></li>"""
+    desc = cards.describe(cards.find_cards(_soup(html))[0])
+    # the carousel counter, the relative age and the badge are gone
+    for gone in ("1 week", "ago", "Featured", "1/3", "‹"):
+        assert gone not in desc, gone
+    # everything that describes the property survives
+    for kept in ("$1,900", "Brand-New Twin Modern Villa", "184 m2", "4 Bedrooms"):
+        assert kept in desc, kept
+
+
+def test_describe_leaves_a_stable_card_alone():
+    html = """<li><a href="/listing/104821-two-bed">Two bed flat</a>
+              <span>US$ 850/Mes 2 Habitaciones 69 Mt2</span></li>"""
+    desc = cards.describe(cards.find_cards(_soup(html))[0])
+    assert desc == "Two bed flat US$ 850/Mes 2 Habitaciones 69 Mt2"
 __TEST_HELPERS_EOF__
 
   mkdir -p "$WORK/tests_9countries"
@@ -4563,6 +4631,54 @@ def test_extract_fails_loudly_on_zero_rows(mod):
     assert "P.save" in inspect.getsource(mod.extract)
     with pytest.raises(RuntimeError):
         P.save([], mod.CODE, "Nowhere", {}, source="test")
+
+
+# ------------------------------------- what the 2026-11-29 live probe turned up
+def test_do_skips_a_sale_card_that_wandered_into_the_rental_category():
+    html = """<html><body>
+      <div class="listing-card"><a href="/apartamento-en-venta-naco-9911">x</a>
+        <span>Apartamento en Venta, Naco RD$ 15,562,000 3 habs 180 m&sup2;</span></div>
+      <div class="listing-card"><a href="/alquilo-apto-gazcue-9912">y</a>
+        <span>Alquilo Apartamento, Gazcue RD$ 35,000 Alquiler 1 hab 78 m&sup2;</span></div>
+      </body></html>"""
+    stats = {}
+    rows, seen, skipped, _ = DO._parse_page_factory(DO_RATE, stats)(html)
+    assert seen == 2
+    assert skipped.get("for_sale") == 1
+    assert len(rows) == 1 and rows[0]["rent"] == 35000.0
+
+
+def test_do_keeps_a_card_that_says_both_venta_and_alquiler():
+    # agencies print "Venta y Alquiler" in their own name; the rent is still real
+    html = """<html><body>
+      <div class="listing-card"><a href="/alquilo-apto-piantini-9913">x</a>
+        <span>Inmobiliaria Venta y Alquiler RD$ 42,000 Alquiler 2 habs 90 m&sup2;</span></div>
+      <div class="listing-card"><a href="/alquilo-apto-naco-9914">y</a>
+        <span>Alquiler Apartamento Naco RD$ 50,000 Alquiler 2 habs 95 m&sup2;</span></div>
+      </body></html>"""
+    rows, _, skipped, _ = DO._parse_page_factory(DO_RATE, {})(html)
+    assert "for_sale" not in skipped
+    assert len(rows) == 2
+
+
+def test_pg_marks_a_new_development_card_as_a_project():
+    # Port Moresby's first page is mostly these: one unit type in a building the
+    # developer lets, kept but labelled, because they skew a city median up
+    html = """<html><body><div class="s3-results">
+      <div class="s3-rcard"><a href="/new-developments/pagahill-paradise-apartments/">
+          Pagahill Paradise Apartments</a>
+        <span>Ready to Move In K4,000/wk 3 Bedrooms 120 m&sup2;</span></div>
+      <div class="s3-rcard"><a href="/rent/port-moresby/104821-two-bed-flat/">
+          Two bed flat</a>
+        <span>K1,500/wk 2 Bedrooms 68 m&sup2;</span></div>
+      </div></body></html>"""
+    rows, seen, _, how = NL.parse_page(html, "Port Moresby", PG.CFG)
+    assert seen == 2 and len(rows) == 2
+    marked = [r for r in rows if r["description"].startswith("[project]")]
+    assert len(marked) == 1
+    assert "pagahill" in marked[0]["description"]
+    # and it is still a real row: K4,000 a week is K17,333 a month
+    assert marked[0]["rent"] == pytest.approx(4000 * 52 / 12, abs=1)
 __TEST_SCRAPERS_EOF__
 
   # package markers, so "from packages.x import y" resolves

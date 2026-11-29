@@ -215,9 +215,13 @@ def probe(code, html, label):
           + (f", median {sorted(sizes)[len(sizes) // 2]:,.0f} m2" if sizes else ""))
     print(f"    rooms seen: "
           f"{sorted({r['rooms'] for r in rows})}")
-    for row in rows[:3]:
+    # 170 characters, not 90: the rental PERIOD is the highest-risk field in this
+    # batch (PG is weekly, BS mixes daily in) and it is only visible in the card
+    # text, so the sample has to be long enough to show "K4,000/wk".
+    for row in rows[:4]:
         print(f"      rent={row['rent']:>12,.0f}  rooms={row['rooms']}  "
-              f"size={row['size']}  {row['description'][:90]!r}")
+              f"size={row['size']}")
+        print(f"            {row['description'][:170]!r}")
 
 
 # ----------------------------------------------------------------- diagnose

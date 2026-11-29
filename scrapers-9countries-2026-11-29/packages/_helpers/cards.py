@@ -311,6 +311,28 @@ def field(card, *patterns, flags=re.I):
     return None
 
 
+# Text that is on the card but is not about the property, and - this is the
+# point - CHANGES while the ad does not. The one-month duplicate check in
+# pipeline.load compares the description, so "1 week, 3 days ago" baked into it
+# makes the same ad look like a new ad on next week's run. Seen on the live
+# realestate.com.kh cards on 2026-11-29: "‹ › 1/3 1 week, 3 days ago Featured
+# Price Negotiable $1,900 Brand-New Twin Modern Villa".
+_VOLATILE_RE = re.compile(
+    r"\b\d+\s*(?:second|minute|hour|day|week|month|year)s?(?:\s*,\s*"
+    r"\d+\s*(?:second|minute|hour|day|week|month|year)s?)*\s+ago\b"   # 1 week, 3 days ago
+    r"|\bjust\s+now\b|\b(?:yesterday|today)\b"
+    r"|[‹›«»]|\b\d{1,2}\s*/\s*\d{1,2}\b(?!\s*(?:m|ft|sq))"          # ‹ › 1/3 carousel
+    r"|\b(?:featured|highlighted|promoted|sponsored|premium|urgent|"
+    r"new\s+listing|hot\s+deal|verified|360°?)\b",
+    re.I)
+
+
 def describe(card, limit=240):
-    """The card's visible text, squeezed, for the description column."""
-    return _text(card)[:limit]
+    """The card's visible text, squeezed, for the description column.
+
+    Carousel counters, "Featured" badges and relative ages are stripped: they
+    say nothing about the property and they change on their own, which would
+    defeat the one-month duplicate check that compares this text.
+    """
+    text = _VOLATILE_RE.sub(" ", _text(card))
+    return re.sub(r"\s{2,}", " ", text).strip()[:limit]

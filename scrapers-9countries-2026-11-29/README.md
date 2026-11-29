@@ -85,7 +85,7 @@ packages/_helpers/pipeline.py
 packages/_helpers/natscan.py
 packages/_helpers/nextjs_listings.py
 tools/probe_new_scrapers.py
-test_helpers.py  test_scrapers.py                     # 104 tests, offline
+test_helpers.py  test_scrapers.py                     # 109 tests, offline
 ```
 
 This is one drop rather than six `scrapers-<country>-2026-11-29/` folders
@@ -171,7 +171,7 @@ will drift, and every run prints the rate it used and the currency split.
 
 ## Tests
 
-104 offline tests, no network and no database:
+109 offline tests, no network and no database:
 
 ```
 python3 -m pytest test_helpers.py test_scrapers.py -q
@@ -274,6 +274,46 @@ the remaining four, and all four are fixed here:
   that site is the stealth browser the scrapers use, which `dry-test` exercises.
   If it fails there too, drop `BS` - its sample was the weakest in the batch
   anyway.
+
+### Third run: five of six collect, and what the real rows showed
+
+```
+KH  cards:[class*='s3-rcard']   20 seen, 13 kept   median $2,200    12/13 sizes real
+PG  cards:[class*='s3-rcard']   19 seen, 13 kept   median K16,033    4/13 sizes real
+DO  cards:div[class*='listing-card'] 16 seen, 16 kept  median RD$80,600  16/16
+TT  cards:heuristic             12 seen,  4 kept   median TT$6,500   0/4
+JM  cards:div[class*='thumbnail'] 8 seen,  8 kept   median JMD170,000 0/8
+BS  not a results page: 2,563 bytes, status 202, 0 links
+```
+
+Reading the rows rather than the counts turned up three more things, all fixed:
+
+* **The descriptions were drifting.** A KH description came back as
+  `‹ › 1/3 1 week, 3 days ago Featured Price Negotiable $1,900 Brand-New Twin
+  Modern Villa`. The duplicate check in `pipeline.load` compares the
+  description over a one-month window, so a relative age baked into it means the
+  same ad counts as a new ad on next week's run. `cards.describe` now strips
+  carousel counters, relative ages and "Featured"-style badges, and keeps
+  everything that describes the property.
+* **A sale price reached the DR rows.** One card came in at RD$15,562,000 - a
+  sale, in `/inmuebles-en-alquiler/`. The bounds dropped it, as designed, but a
+  card that says "venta" and never says "alquil-" is now skipped and counted,
+  with the bounds left as the backstop.
+* **Port Moresby's first page is mostly new developments** -
+  `#marriott-executive-apartments-port-moresby`,
+  `#pagahill-paradise-apartments`. Each is one unit type in a building the
+  developer lets: a real bedroom count, a real size and a real rent, but
+  serviced and priced accordingly. They are kept and the description is prefixed
+  `[project]`, so the rows can be separated later instead of quietly lifting the
+  median.
+
+Two things to keep in mind about those medians, neither of them a bug: page 1 of
+KH and PG is **sorted by Featured/Highlighted**, so a first-page median is not a
+city median - a full run reads 40 and 21 pages. And PG's whole premise is that
+its prices are **per week**; `K4,000/wk` becoming K17,333 a month is correct, but
+if that site ever prints a monthly figure without saying so, every PG rent is
+4.33x too high. The probe now prints 170 characters of each sample row rather
+than 90, so the `/wk` is visible in the output and can be eyeballed each time.
 
 ### Azerbaijan, from the VPS
 
