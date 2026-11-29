@@ -231,3 +231,34 @@ Nothing here is worth a DAG. Revisit if a real Guyanese portal appears.
 * **A "biggest portal" can be one brokerage's book.** The Bahamas number will be
   luxury-skewed however clean the parser is. Coverage and representativeness are
   different problems.
+
+## What the VPS added, 2026-11-29 (first real run)
+
+The box could reach what the build container could not, and it changed three
+things.
+
+* **Azerbaijan is not entirely closed.** bina.az returns 403 to the VPS as well,
+  so that block is about bina.az and not about our egress. arenda.az confirmed
+  the `/filtirli-axtaris/` disallow. But **tap.az answered 200**, and its
+  `robots.txt` carries only seven `Disallow` lines — `/authentications`,
+  `/auth/`, `/pages/rules`, `/pages/advertising`, `/bookmarks`, `/*new` — none
+  of which touches a listings path. tap.az is therefore a candidate that could
+  not be assessed before. Its terms still need reading, which is the rule the
+  Kosovo decision came out of.
+* **A structure-agnostic finder is only as good as its anchor.** The card finder
+  looked for a price **one text node at a time**, and React splits a price into
+  several: `{"$"}{price}` renders as `$<!-- -->1,200`. Both Next.js sites in this
+  batch came back `seen=0` while all 93 tests passed, because every fixture
+  wrote the price as one string. The lesson is narrower than "selectors are
+  fragile": a fixture that is tidier than real markup proves nothing about real
+  markup. The finder now matches whole elements, and there are tests in the split
+  form, including one that asserts a text-node search finds nothing.
+* **A currency symbol that is a letter needs a word boundary.** The bare `K` for
+  kina matched the `K1` inside `BKK1`, a Phnom Penh district, so the Cambodian
+  finder anchored on ad titles. Any single-letter currency mark (`K`, `R`, `P`,
+  `L`) wants the same lookbehind.
+
+Also from that run, worth separate attention: the Webshare pool handed out
+nothing (`no proxy available (RuntimeError); going direct`), and all six
+scrapers reported `targets source: fallback`, so no ScrapeTarget rows exist for
+these codes yet.

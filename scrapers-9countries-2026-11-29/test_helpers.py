@@ -234,7 +234,58 @@ def test_price_re_matches_the_formats_seen_on_the_six_portals():
         assert cards.PRICE_RE.search(text), text
 
 
+def test_price_re_does_not_read_a_district_name_as_kina():
+    # "BKK1" is a Phnom Penh district; the bare K must not match inside a word
+    assert not cards.PRICE_RE.search("Two bed, BKK1")
+    assert not cards.PRICE_RE.search("Flat in BKK3")
+    assert cards.PRICE_RE.search("K4,000/wk")          # a real kina price still does
+    assert cards.PRICE_RE.search("PGK 4,000")
+
+
 def test_room_re_matches_the_formats_seen():
     for text in ("2 bed", "3 Bedrooms", "2 habs", "1 bd", "4 br",
                  "2 Habitaciones", "1+1 dhoma"):
         assert cards.ROOM_RE.search(text), text
+
+
+# ---------------------------------------------- prices split across text nodes
+# This is the shape that made KH and PG report seen=0 against the real
+# realestate.com.kh and hausples.com.pg pages on 2026-11-29 while every test
+# here passed: React renders {"$"}{price} as "$<!-- -->1,200", and a currency
+# symbol in its own <span> is just as common, so no single text node holds a
+# price and a text-node search finds nothing.
+REACT_PAGE = """
+<html><body>
+<ul>
+  <li><a href="/rent/phnom-penh/104821-two-bed">Two bed, BKK1</a>
+      <div class="p">$<!-- -->1,200<!-- -->/month</div>
+      <div>2 Bedrooms</div><div>85 m2</div></li>
+  <li><a href="/rent/phnom-penh/104822-one-bed">One bed, Toul Kork</a>
+      <div class="p"><span>$</span><span>650</span><span>/month</span></div>
+      <div>1 Bedroom</div><div>45 m2</div></li>
+</ul>
+</body></html>
+"""
+
+
+def test_find_cards_finds_a_price_split_by_a_react_comment_node():
+    found = cards.find_cards(_soup(REACT_PAGE))
+    assert len(found) == 2
+    assert any("1,200" in cards.describe(c) for c in found)
+    assert any("650" in cards.describe(c) for c in found)
+
+
+def test_a_text_node_search_would_have_missed_those_prices():
+    # the regression guard: documents WHY find_cards no longer uses string=
+    soup = _soup(REACT_PAGE)
+    assert soup.find_all(string=cards.PRICE_RE) == []
+
+
+def test_price_elements_returns_the_innermost_block_only():
+    soup = _soup(REACT_PAGE)
+    hits = cards._price_elements(soup, cards.PRICE_RE)
+    assert [h.get("class") for h in hits] == [["p"], ["p"]]
+
+
+def test_find_cards_still_finds_a_price_in_one_string():
+    assert len(cards.find_cards(_soup(PAGE))) == 3

@@ -21,10 +21,13 @@ Airflow, so it is unit-testable offline.
 import re
 
 # "$1,900", "RD$ 35,000", "TTD 6,500", "K4,000", "JMD$170K", "400 EUR", "€350"
+# The bare K (Papua New Guinean kina) needs the lookbehind: without it "BKK1"
+# in "Two bed, BKK1" - a Phnom Penh district - reads as a price of 1 kina, and
+# the card finder anchors on the title of every Cambodian ad.
 PRICE_RE = re.compile(
     r"(?:"
     r"(?:US\$|RD\$|TT\$|J\$|B\$|G\$|JMD\$?|TTD|GYD|BSD|USD|EUR|AZN|PGK|KHR|DOP|"
-    r"[$€£₼K])\s*\d[\d\s.,]*\s*[KkMm]?"
+    r"[$€£₼]|(?<![A-Za-z0-9])K)\s*\d[\d\s.,]*\s*[KkMm]?"
     r"|"
     r"\d[\d\s.,]*\s*(?:US\$|RD\$|TT\$|JMD|TTD|GYD|BSD|USD|EUR|AZN|PGK|KHR|DOP|\$|€)"
     r")"
@@ -128,11 +131,54 @@ def listing_id(href):
     return seg[:60] or None
 
 
+def _price_elements(soup, price_re):
+    """The smallest elements whose own text holds a price, in document order.
+
+    Why not ``soup.find_all(string=price_re)``, which is the obvious way: that
+    tests one text node at a time, and React and Next.js split a price across
+    several. ``{"$"}{price}`` renders as ``$<!-- -->1,200`` - two text nodes with
+    a comment between them - and ``<span>$</span><span>1,200</span>`` is just as
+    common. Neither node matches a price pattern on its own, so a text-node
+    search finds nothing on exactly the modern sites this helper exists for.
+
+    That is what made KH and PG report ``seen=0`` against their real pages on
+    2026-11-29 while all 93 unit tests passed: the fixtures wrote each price as
+    one string, so the fixtures could not show the bug.
+
+    Testing an element's whole text instead - "$ 1,200" after
+    ``get_text(" ", strip=True)`` - finds the price however the markup splits it.
+    An element is kept only if no child element also holds a price, so the anchor
+    is the innermost price block rather than every ancestor of it.
+    """
+    cache = {}
+
+    def text_of(el):
+        key = id(el)
+        if key not in cache:
+            cache[key] = _text(el)
+        return cache[key]
+
+    out = []
+    for el in soup.find_all(True):
+        text = text_of(el)
+        # longer than a card can be: climbing from here could only fail
+        if not text or len(text) > MAX_CARD_CHARS or not price_re.search(text):
+            continue
+        if any(price_re.search(text_of(c))
+               for c in el.find_all(True, recursive=False)):
+            continue
+        out.append(el)
+    return out
+
+
 def find_cards(soup, price_re=PRICE_RE, require_room=False, room_re=ROOM_RE):
     """Every listing card on the page, as bs4 elements, in document order.
 
     A card is the smallest ancestor of a price that links to exactly ONE ad and is
-    under ``MAX_CARD_CHARS`` of text.
+    under ``MAX_CARD_CHARS`` of text. The price itself is located by
+    ``_price_elements``, which matches an element's whole text rather than a
+    single text node - see there for why that distinction decides whether this
+    function returns anything at all on a React-rendered page.
 
     The one-ad rule is what keeps this honest. A "Rentals from $500" banner has no
     ad link of its own, so the climb would otherwise run all the way to <body>,
@@ -147,21 +193,20 @@ def find_cards(soup, price_re=PRICE_RE, require_room=False, room_re=ROOM_RE):
     """
     found, seen = [], set()
 
-    for node in soup.find_all(string=price_re):
-        parent = getattr(node, "parent", None)
-        card = None
-        while parent is not None and getattr(parent, "name", None) not in (None, "html"):
-            text = _text(parent)
+    for anchor in _price_elements(soup, price_re):
+        node, card = anchor, None
+        while node is not None and getattr(node, "name", None) not in (None, "html"):
+            text = _text(node)
             if len(text) > MAX_CARD_CHARS:
                 break
-            hrefs = _ad_hrefs(parent)
+            hrefs = _ad_hrefs(node)
             if len(hrefs) > 1:
                 break                      # a results grid, not a card
             if hrefs and len(text) >= MIN_CARD_CHARS:
                 if not require_room or room_re.search(text):
-                    card = parent
+                    card = node
                 break                      # one ad: this is the card, or nothing
-            parent = parent.parent
+            node = node.parent
         if card is None:
             continue
         if id(card) in seen:

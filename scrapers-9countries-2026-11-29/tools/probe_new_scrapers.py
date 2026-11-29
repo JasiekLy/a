@@ -21,6 +21,7 @@ Usage, on the VPS, from the dags directory:
     ~/airflow/bin/python tools/probe_new_scrapers.py KH PG        # just some
     ~/airflow/bin/python tools/probe_new_scrapers.py --save /tmp/probe
     ~/airflow/bin/python tools/probe_new_scrapers.py --file /tmp/probe/KH.html KH
+    ~/airflow/bin/python tools/probe_new_scrapers.py --diagnose KH   # what IS on it
     ~/airflow/bin/python tools/probe_new_scrapers.py --robots     # robots only
     ~/airflow/bin/python tools/probe_new_scrapers.py --azerbaijan # bina.az check
 
@@ -208,6 +209,122 @@ def probe(code, html, label):
               f"size={row['size']}  {row['description'][:90]!r}")
 
 
+# ----------------------------------------------------------------- diagnose
+def _walk(blob, path="", depth=0, out=None):
+    """Every list-of-dicts in a JSON blob, with where it is and what keys it has."""
+    if out is None:
+        out = []
+    if depth > 9:
+        return out
+    if isinstance(blob, list):
+        dicts = [x for x in blob if isinstance(x, dict)]
+        if len(dicts) >= 2:
+            keys = sorted({k for d in dicts[:5] for k in d})
+            out.append((path or "[]", len(blob), keys))
+        for i, item in enumerate(blob[:3]):
+            _walk(item, f"{path}[{i}]", depth + 1, out)
+    elif isinstance(blob, dict):
+        for key, value in blob.items():
+            _walk(value, f"{path}.{key}" if path else key, depth + 1, out)
+    return out
+
+
+def diagnose(code, html, label):
+    """Say what is actually in the page, so the parser can be fixed from facts.
+
+    `probe` answers "did it work". This answers "what is there", which is what
+    you need when probe says kept=0: where the listing data lives, how the price
+    is marked up, and what the block around it looks like.
+    """
+    module_path, _, _, _ = SITES[code]
+    __import__(module_path)
+    mod = sys.modules[module_path]
+    from packages._helpers import cards as C, structured as S
+    from bs4 import BeautifulSoup
+
+    print(f"\n=== {code} DIAGNOSE  ({label})")
+    title, blocked = looks_blocked(html)
+    print(f"    {len(html):,} bytes, <title> {title!r}")
+    if blocked:
+        print(f"    *** anti-bot page ({blocked}) - nothing below is meaningful ***")
+        return
+
+    nd = S.next_data(html)
+    print(f"\n    __NEXT_DATA__: {'present' if nd else 'absent'}")
+    if nd:
+        print(f"      top-level keys: {sorted(nd)}")
+        for path, n, keys in _walk(nd)[:12]:
+            print(f"      {n:>5} items at {path}")
+            print(f"            keys: {keys[:18]}")
+    ld = S.json_ld(html)
+    print(f"    JSON-LD blocks: {len(ld)}")
+    for block in ld[:6]:
+        if isinstance(block, dict):
+            print(f"      @type={block.get('@type')!r} keys={sorted(block)[:14]}")
+
+    price_re = getattr(mod, "PRICE_RE", C.PRICE_RE)
+    print(f"\n    price pattern in use: {price_re.pattern[:90]}")
+    raw = price_re.findall(re.sub(r"<[^>]+>", " ", html))
+    print(f"    raw text matches for it, tags stripped: {len(raw)}")
+    print(f"      first few: {raw[:8]}")
+
+    soup = BeautifulSoup(html, "html.parser")
+    nodes = soup.find_all(string=price_re)
+    anchors = C._price_elements(soup, price_re)
+    print(f"    matching single TEXT NODES: {len(nodes)}   "
+          f"matching ELEMENTS: {len(anchors)}")
+    if nodes == [] and anchors:
+        print(f"      (the price is split across text nodes - element matching "
+              f"is what finds it)")
+
+    links = soup.find_all("a", href=True)
+    ad = [a for a in links if C._is_ad_link(a['href'])]
+    print(f"\n    <a href> count: {len(links)}, of which look like an ad: {len(ad)}")
+    shapes = {}
+    for a in links:
+        shape = re.sub(r"\d+", "N", str(a["href"]).split("?")[0])[:70]
+        shapes[shape] = shapes.get(shape, 0) + 1
+    for shape, n in sorted(shapes.items(), key=lambda kv: -kv[1])[:12]:
+        mark = "ad" if C._is_ad_link(shape.replace("N", "123456")) else "  "
+        print(f"      {n:>4} {mark} {shape}")
+
+    print(f"\n    the climb from the first few prices - this is what find_cards does")
+    for anchor in anchors[:3]:
+        print(f"      price block <{anchor.name} class={anchor.get('class')}> "
+              f"{C._text(anchor)[:60]!r}")
+        node = anchor
+        for step in range(7):
+            node = node.parent
+            if node is None or node.name in (None, "html"):
+                break
+            text = C._text(node)
+            hrefs = C._ad_hrefs(node)
+            verdict = ("TOO LONG, climb stops" if len(text) > C.MAX_CARD_CHARS
+                       else "a grid, climb stops" if len(hrefs) > 1
+                       else "CARD" if hrefs else "no ad link yet, keep climbing")
+            print(f"        +{step + 1} <{node.name} class={str(node.get('class'))[:40]}> "
+                  f"chars={len(text)} ads={len(hrefs)}  {verdict}")
+            if verdict != "no ad link yet, keep climbing":
+                break
+
+    classes = {}
+    for el in soup.find_all(True):
+        for cls in el.get("class") or ():
+            if re.search(r"card|list|item|prop|result|ad|tile", cls, re.I):
+                classes[cls] = classes.get(cls, 0) + 1
+    print(f"\n    card-ish class names, most common first")
+    for cls, n in sorted(classes.items(), key=lambda kv: -kv[1])[:15]:
+        print(f"      {n:>4}  .{cls}")
+    print(f"\n    CARD_SELECTORS this scraper guesses: "
+          f"{getattr(mod, 'CARD_SELECTORS', ())}")
+    for sel in getattr(mod, "CARD_SELECTORS", ()) or ():
+        try:
+            n = len(soup.select(sel))
+        except Exception as e:
+            n = f"bad selector: {e}"
+        print(f"      {sel!r} matches {n}")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -216,6 +333,11 @@ def main():
                     help="write each fetched page to DIR/<CODE>.html")
     ap.add_argument("--file", metavar="PATH",
                     help="parse this saved file instead of fetching (one code)")
+    ap.add_argument("--diagnose", action="store_true",
+                    help="do not judge the page, describe it: where the listing "
+                         "data lives, how the price is marked up, and what the "
+                         "block around it looks like. Use this when probe says "
+                         "kept=0")
     ap.add_argument("--robots", action="store_true",
                     help="only check robots.txt for each site")
     ap.add_argument("--azerbaijan", action="store_true",
@@ -252,7 +374,11 @@ def main():
         if len(codes) != 1:
             sys.exit("--file needs exactly one code")
         with open(args.file, encoding="utf-8", errors="replace") as f:
-            probe(codes[0], f.read(), f"saved {args.file}")
+            html = f.read()
+        if args.diagnose:
+            diagnose(codes[0], html, f"saved {args.file}")
+        else:
+            probe(codes[0], html, f"saved {args.file}")
         return
 
     if args.save:
@@ -273,7 +399,10 @@ def main():
             with open(path, "w", encoding="utf-8") as f:
                 f.write(body)
             print(f"\n    saved {len(body)} bytes to {path}")
-        probe(code, body, f"live, status {status}")
+        if args.diagnose:
+            diagnose(code, body, f"live, status {status}")
+        else:
+            probe(code, body, f"live, status {status}")
 
     print("\nDone. A scraper that reported kept=0, an anti-bot page, or a median "
           "that is wrong for the city is NOT ready to unpause.")

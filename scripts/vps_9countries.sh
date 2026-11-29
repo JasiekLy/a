@@ -35,6 +35,15 @@
 # pages - but only `probe` tells you whether they understand the real thing.
 # Run `probe` before `install`, and do not unpause a scraper whose probe
 # reports kept=0.
+#
+# 2026-11-29, after the first run on the box: the first probe died importing
+# sizes.py (fixed - write_files now copies the installed sizes.py and targets.py
+# into $WORK for every phase), and the dry run found nothing on either Next.js
+# page. The card finder was searching one text node at a time, which cannot see
+# a price React split into "$<!-- -->1,200"; it now matches whole elements. The
+# shared price pattern also read the K1 inside the district name BKK1 as a kina
+# price. Both are fixed, and `probe --diagnose` was added to describe a page
+# rather than judge it, for the next time one comes back empty.
 
 set -uo pipefail
 
@@ -432,10 +441,13 @@ Airflow, so it is unit-testable offline.
 import re
 
 # "$1,900", "RD$ 35,000", "TTD 6,500", "K4,000", "JMD$170K", "400 EUR", "€350"
+# The bare K (Papua New Guinean kina) needs the lookbehind: without it "BKK1"
+# in "Two bed, BKK1" - a Phnom Penh district - reads as a price of 1 kina, and
+# the card finder anchors on the title of every Cambodian ad.
 PRICE_RE = re.compile(
     r"(?:"
     r"(?:US\$|RD\$|TT\$|J\$|B\$|G\$|JMD\$?|TTD|GYD|BSD|USD|EUR|AZN|PGK|KHR|DOP|"
-    r"[$€£₼K])\s*\d[\d\s.,]*\s*[KkMm]?"
+    r"[$€£₼]|(?<![A-Za-z0-9])K)\s*\d[\d\s.,]*\s*[KkMm]?"
     r"|"
     r"\d[\d\s.,]*\s*(?:US\$|RD\$|TT\$|JMD|TTD|GYD|BSD|USD|EUR|AZN|PGK|KHR|DOP|\$|€)"
     r")"
@@ -539,11 +551,54 @@ def listing_id(href):
     return seg[:60] or None
 
 
+def _price_elements(soup, price_re):
+    """The smallest elements whose own text holds a price, in document order.
+
+    Why not ``soup.find_all(string=price_re)``, which is the obvious way: that
+    tests one text node at a time, and React and Next.js split a price across
+    several. ``{"$"}{price}`` renders as ``$<!-- -->1,200`` - two text nodes with
+    a comment between them - and ``<span>$</span><span>1,200</span>`` is just as
+    common. Neither node matches a price pattern on its own, so a text-node
+    search finds nothing on exactly the modern sites this helper exists for.
+
+    That is what made KH and PG report ``seen=0`` against their real pages on
+    2026-11-29 while all 93 unit tests passed: the fixtures wrote each price as
+    one string, so the fixtures could not show the bug.
+
+    Testing an element's whole text instead - "$ 1,200" after
+    ``get_text(" ", strip=True)`` - finds the price however the markup splits it.
+    An element is kept only if no child element also holds a price, so the anchor
+    is the innermost price block rather than every ancestor of it.
+    """
+    cache = {}
+
+    def text_of(el):
+        key = id(el)
+        if key not in cache:
+            cache[key] = _text(el)
+        return cache[key]
+
+    out = []
+    for el in soup.find_all(True):
+        text = text_of(el)
+        # longer than a card can be: climbing from here could only fail
+        if not text or len(text) > MAX_CARD_CHARS or not price_re.search(text):
+            continue
+        if any(price_re.search(text_of(c))
+               for c in el.find_all(True, recursive=False)):
+            continue
+        out.append(el)
+    return out
+
+
 def find_cards(soup, price_re=PRICE_RE, require_room=False, room_re=ROOM_RE):
     """Every listing card on the page, as bs4 elements, in document order.
 
     A card is the smallest ancestor of a price that links to exactly ONE ad and is
-    under ``MAX_CARD_CHARS`` of text.
+    under ``MAX_CARD_CHARS`` of text. The price itself is located by
+    ``_price_elements``, which matches an element's whole text rather than a
+    single text node - see there for why that distinction decides whether this
+    function returns anything at all on a React-rendered page.
 
     The one-ad rule is what keeps this honest. A "Rentals from $500" banner has no
     ad link of its own, so the climb would otherwise run all the way to <body>,
@@ -558,21 +613,20 @@ def find_cards(soup, price_re=PRICE_RE, require_room=False, room_re=ROOM_RE):
     """
     found, seen = [], set()
 
-    for node in soup.find_all(string=price_re):
-        parent = getattr(node, "parent", None)
-        card = None
-        while parent is not None and getattr(parent, "name", None) not in (None, "html"):
-            text = _text(parent)
+    for anchor in _price_elements(soup, price_re):
+        node, card = anchor, None
+        while node is not None and getattr(node, "name", None) not in (None, "html"):
+            text = _text(node)
             if len(text) > MAX_CARD_CHARS:
                 break
-            hrefs = _ad_hrefs(parent)
+            hrefs = _ad_hrefs(node)
             if len(hrefs) > 1:
                 break                      # a results grid, not a card
             if hrefs and len(text) >= MIN_CARD_CHARS:
                 if not require_room or room_re.search(text):
-                    card = parent
+                    card = node
                 break                      # one ad: this is the card, or nothing
-            parent = parent.parent
+            node = node.parent
         if card is None:
             continue
         if id(card) in seen:
@@ -3115,6 +3169,7 @@ Usage, on the VPS, from the dags directory:
     ~/airflow/bin/python tools/probe_new_scrapers.py KH PG        # just some
     ~/airflow/bin/python tools/probe_new_scrapers.py --save /tmp/probe
     ~/airflow/bin/python tools/probe_new_scrapers.py --file /tmp/probe/KH.html KH
+    ~/airflow/bin/python tools/probe_new_scrapers.py --diagnose KH   # what IS on it
     ~/airflow/bin/python tools/probe_new_scrapers.py --robots     # robots only
     ~/airflow/bin/python tools/probe_new_scrapers.py --azerbaijan # bina.az check
 
@@ -3302,6 +3357,122 @@ def probe(code, html, label):
               f"size={row['size']}  {row['description'][:90]!r}")
 
 
+# ----------------------------------------------------------------- diagnose
+def _walk(blob, path="", depth=0, out=None):
+    """Every list-of-dicts in a JSON blob, with where it is and what keys it has."""
+    if out is None:
+        out = []
+    if depth > 9:
+        return out
+    if isinstance(blob, list):
+        dicts = [x for x in blob if isinstance(x, dict)]
+        if len(dicts) >= 2:
+            keys = sorted({k for d in dicts[:5] for k in d})
+            out.append((path or "[]", len(blob), keys))
+        for i, item in enumerate(blob[:3]):
+            _walk(item, f"{path}[{i}]", depth + 1, out)
+    elif isinstance(blob, dict):
+        for key, value in blob.items():
+            _walk(value, f"{path}.{key}" if path else key, depth + 1, out)
+    return out
+
+
+def diagnose(code, html, label):
+    """Say what is actually in the page, so the parser can be fixed from facts.
+
+    `probe` answers "did it work". This answers "what is there", which is what
+    you need when probe says kept=0: where the listing data lives, how the price
+    is marked up, and what the block around it looks like.
+    """
+    module_path, _, _, _ = SITES[code]
+    __import__(module_path)
+    mod = sys.modules[module_path]
+    from packages._helpers import cards as C, structured as S
+    from bs4 import BeautifulSoup
+
+    print(f"\n=== {code} DIAGNOSE  ({label})")
+    title, blocked = looks_blocked(html)
+    print(f"    {len(html):,} bytes, <title> {title!r}")
+    if blocked:
+        print(f"    *** anti-bot page ({blocked}) - nothing below is meaningful ***")
+        return
+
+    nd = S.next_data(html)
+    print(f"\n    __NEXT_DATA__: {'present' if nd else 'absent'}")
+    if nd:
+        print(f"      top-level keys: {sorted(nd)}")
+        for path, n, keys in _walk(nd)[:12]:
+            print(f"      {n:>5} items at {path}")
+            print(f"            keys: {keys[:18]}")
+    ld = S.json_ld(html)
+    print(f"    JSON-LD blocks: {len(ld)}")
+    for block in ld[:6]:
+        if isinstance(block, dict):
+            print(f"      @type={block.get('@type')!r} keys={sorted(block)[:14]}")
+
+    price_re = getattr(mod, "PRICE_RE", C.PRICE_RE)
+    print(f"\n    price pattern in use: {price_re.pattern[:90]}")
+    raw = price_re.findall(re.sub(r"<[^>]+>", " ", html))
+    print(f"    raw text matches for it, tags stripped: {len(raw)}")
+    print(f"      first few: {raw[:8]}")
+
+    soup = BeautifulSoup(html, "html.parser")
+    nodes = soup.find_all(string=price_re)
+    anchors = C._price_elements(soup, price_re)
+    print(f"    matching single TEXT NODES: {len(nodes)}   "
+          f"matching ELEMENTS: {len(anchors)}")
+    if nodes == [] and anchors:
+        print(f"      (the price is split across text nodes - element matching "
+              f"is what finds it)")
+
+    links = soup.find_all("a", href=True)
+    ad = [a for a in links if C._is_ad_link(a['href'])]
+    print(f"\n    <a href> count: {len(links)}, of which look like an ad: {len(ad)}")
+    shapes = {}
+    for a in links:
+        shape = re.sub(r"\d+", "N", str(a["href"]).split("?")[0])[:70]
+        shapes[shape] = shapes.get(shape, 0) + 1
+    for shape, n in sorted(shapes.items(), key=lambda kv: -kv[1])[:12]:
+        mark = "ad" if C._is_ad_link(shape.replace("N", "123456")) else "  "
+        print(f"      {n:>4} {mark} {shape}")
+
+    print(f"\n    the climb from the first few prices - this is what find_cards does")
+    for anchor in anchors[:3]:
+        print(f"      price block <{anchor.name} class={anchor.get('class')}> "
+              f"{C._text(anchor)[:60]!r}")
+        node = anchor
+        for step in range(7):
+            node = node.parent
+            if node is None or node.name in (None, "html"):
+                break
+            text = C._text(node)
+            hrefs = C._ad_hrefs(node)
+            verdict = ("TOO LONG, climb stops" if len(text) > C.MAX_CARD_CHARS
+                       else "a grid, climb stops" if len(hrefs) > 1
+                       else "CARD" if hrefs else "no ad link yet, keep climbing")
+            print(f"        +{step + 1} <{node.name} class={str(node.get('class'))[:40]}> "
+                  f"chars={len(text)} ads={len(hrefs)}  {verdict}")
+            if verdict != "no ad link yet, keep climbing":
+                break
+
+    classes = {}
+    for el in soup.find_all(True):
+        for cls in el.get("class") or ():
+            if re.search(r"card|list|item|prop|result|ad|tile", cls, re.I):
+                classes[cls] = classes.get(cls, 0) + 1
+    print(f"\n    card-ish class names, most common first")
+    for cls, n in sorted(classes.items(), key=lambda kv: -kv[1])[:15]:
+        print(f"      {n:>4}  .{cls}")
+    print(f"\n    CARD_SELECTORS this scraper guesses: "
+          f"{getattr(mod, 'CARD_SELECTORS', ())}")
+    for sel in getattr(mod, "CARD_SELECTORS", ()) or ():
+        try:
+            n = len(soup.select(sel))
+        except Exception as e:
+            n = f"bad selector: {e}"
+        print(f"      {sel!r} matches {n}")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -3310,6 +3481,11 @@ def main():
                     help="write each fetched page to DIR/<CODE>.html")
     ap.add_argument("--file", metavar="PATH",
                     help="parse this saved file instead of fetching (one code)")
+    ap.add_argument("--diagnose", action="store_true",
+                    help="do not judge the page, describe it: where the listing "
+                         "data lives, how the price is marked up, and what the "
+                         "block around it looks like. Use this when probe says "
+                         "kept=0")
     ap.add_argument("--robots", action="store_true",
                     help="only check robots.txt for each site")
     ap.add_argument("--azerbaijan", action="store_true",
@@ -3346,7 +3522,11 @@ def main():
         if len(codes) != 1:
             sys.exit("--file needs exactly one code")
         with open(args.file, encoding="utf-8", errors="replace") as f:
-            probe(codes[0], f.read(), f"saved {args.file}")
+            html = f.read()
+        if args.diagnose:
+            diagnose(codes[0], html, f"saved {args.file}")
+        else:
+            probe(codes[0], html, f"saved {args.file}")
         return
 
     if args.save:
@@ -3367,7 +3547,10 @@ def main():
             with open(path, "w", encoding="utf-8") as f:
                 f.write(body)
             print(f"\n    saved {len(body)} bytes to {path}")
-        probe(code, body, f"live, status {status}")
+        if args.diagnose:
+            diagnose(code, body, f"live, status {status}")
+        else:
+            probe(code, body, f"live, status {status}")
 
     print("\nDone. A scraper that reported kept=0, an anti-bot page, or a median "
           "that is wrong for the city is NOT ready to unpause.")
@@ -3615,10 +3798,61 @@ def test_price_re_matches_the_formats_seen_on_the_six_portals():
         assert cards.PRICE_RE.search(text), text
 
 
+def test_price_re_does_not_read_a_district_name_as_kina():
+    # "BKK1" is a Phnom Penh district; the bare K must not match inside a word
+    assert not cards.PRICE_RE.search("Two bed, BKK1")
+    assert not cards.PRICE_RE.search("Flat in BKK3")
+    assert cards.PRICE_RE.search("K4,000/wk")          # a real kina price still does
+    assert cards.PRICE_RE.search("PGK 4,000")
+
+
 def test_room_re_matches_the_formats_seen():
     for text in ("2 bed", "3 Bedrooms", "2 habs", "1 bd", "4 br",
                  "2 Habitaciones", "1+1 dhoma"):
         assert cards.ROOM_RE.search(text), text
+
+
+# ---------------------------------------------- prices split across text nodes
+# This is the shape that made KH and PG report seen=0 against the real
+# realestate.com.kh and hausples.com.pg pages on 2026-11-29 while every test
+# here passed: React renders {"$"}{price} as "$<!-- -->1,200", and a currency
+# symbol in its own <span> is just as common, so no single text node holds a
+# price and a text-node search finds nothing.
+REACT_PAGE = """
+<html><body>
+<ul>
+  <li><a href="/rent/phnom-penh/104821-two-bed">Two bed, BKK1</a>
+      <div class="p">$<!-- -->1,200<!-- -->/month</div>
+      <div>2 Bedrooms</div><div>85 m2</div></li>
+  <li><a href="/rent/phnom-penh/104822-one-bed">One bed, Toul Kork</a>
+      <div class="p"><span>$</span><span>650</span><span>/month</span></div>
+      <div>1 Bedroom</div><div>45 m2</div></li>
+</ul>
+</body></html>
+"""
+
+
+def test_find_cards_finds_a_price_split_by_a_react_comment_node():
+    found = cards.find_cards(_soup(REACT_PAGE))
+    assert len(found) == 2
+    assert any("1,200" in cards.describe(c) for c in found)
+    assert any("650" in cards.describe(c) for c in found)
+
+
+def test_a_text_node_search_would_have_missed_those_prices():
+    # the regression guard: documents WHY find_cards no longer uses string=
+    soup = _soup(REACT_PAGE)
+    assert soup.find_all(string=cards.PRICE_RE) == []
+
+
+def test_price_elements_returns_the_innermost_block_only():
+    soup = _soup(REACT_PAGE)
+    hits = cards._price_elements(soup, cards.PRICE_RE)
+    assert [h.get("class") for h in hits] == [["p"], ["p"]]
+
+
+def test_find_cards_still_finds_a_price_in_one_string():
+    assert len(cards.find_cards(_soup(PAGE))) == 3
 __TEST_HELPERS_EOF__
 
   mkdir -p "$WORK/tests_9countries"
@@ -4150,6 +4384,20 @@ __TEST_SCRAPERS_EOF__
   : > "$WORK/packages/bahamas/__init__.py"
   : > "$WORK/packages/jamaica/__init__.py"
   : > "$WORK/packages/trinidad_tobago/__init__.py"
+
+  # sizes.py and targets.py are NOT part of this payload - they already exist
+  # in the dags tree. Every extractor imports them, so copy the installed ones
+  # into $WORK or any import from $WORK fails. The install phase deletes these
+  # two again before it copies anything back, so the originals are never
+  # overwritten.
+  for h in sizes targets; do
+    if [ -f "$DAGS/packages/_helpers/$h.py" ]; then
+      cp "$DAGS/packages/_helpers/$h.py" "$WORK/packages/_helpers/$h.py"
+    else
+      note "WARNING: $DAGS/packages/_helpers/$h.py is missing; the new"
+      note "extractors import it and will not load from $WORK"
+    fi
+  done
   note "wrote $(find "$WORK" -name '*.py' | wc -l) files to $WORK"
 }
 
@@ -4310,6 +4558,10 @@ phase_probe() {
   note "  so re-check with dry-test before concluding the site blocks us."
   note "Pages saved to $PROBE_DIR; re-run one parser against a saved page with"
   note "  cd $WORK && $PY tools/probe_new_scrapers.py --file $PROBE_DIR/KH.html KH"
+  note "If a code still reports kept=0, this says what IS on the page - the"
+  note "listing JSON, the price markup, the href shapes, the climb from each"
+  note "price, the real class names. Paste its output:"
+  note "  cd $WORK && $PY tools/probe_new_scrapers.py --diagnose --file $PROBE_DIR/KH.html KH"
 }
 
 # --------------------------------------------------------------------- test
@@ -4317,19 +4569,18 @@ phase_test() {
   say "offline unit tests - no network, no database"
   write_files
   # the tests import packages._helpers.sizes and .targets, which live in the
-  # installed tree, so run from a merged view: $WORK first, then the real dags
-  if [ ! -f "$DAGS/packages/_helpers/sizes.py" ]; then
-    note "sizes.py is missing from $DAGS - cannot run the tests"
+  # installed tree; write_files copies the installed pair into $WORK for every
+  # phase, so $WORK is self-contained by the time we get here
+  if [ ! -f "$WORK/packages/_helpers/sizes.py" ]; then
+    note "sizes.py is not in $DAGS/packages/_helpers - cannot run the tests"
     return 1
   fi
-  cp "$DAGS/packages/_helpers/sizes.py" "$DAGS/packages/_helpers/targets.py" \
-     "$WORK/packages/_helpers/" 2>/dev/null
   # PYTHONPATH, because the tests sit in a subdirectory: pytest would otherwise
   # put tests_9countries/ on sys.path rather than $WORK, and "import packages"
   # would fail
   (cd "$WORK" && PYTHONPATH="$WORK" "$PY" -m pytest tests_9countries -q 2>&1 \
     | tail -25) | sed 's/^/    /'
-  note "93 tests expected. They prove the parsing logic against synthetic"
+  note "98 tests expected. They prove the parsing logic against synthetic"
   note "markup, NOT that the scrapers understand the real pages - that is probe."
 }
 

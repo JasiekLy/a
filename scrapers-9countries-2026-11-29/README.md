@@ -85,7 +85,7 @@ packages/_helpers/pipeline.py
 packages/_helpers/natscan.py
 packages/_helpers/nextjs_listings.py
 tools/probe_new_scrapers.py
-test_helpers.py  test_scrapers.py                     # 93 tests, offline
+test_helpers.py  test_scrapers.py                     # 98 tests, offline
 ```
 
 This is one drop rather than six `scrapers-<country>-2026-11-29/` folders
@@ -171,7 +171,7 @@ will drift, and every run prints the rate it used and the currency split.
 
 ## Tests
 
-93 offline tests, no network and no database:
+98 offline tests, no network and no database:
 
 ```
 python3 -m pytest test_helpers.py test_scrapers.py -q
@@ -191,6 +191,67 @@ real DOM. Four real bugs were caught this way while writing them:
    turning a price-on-application ad into a rent of 4.33 kina a month;
 4. `BS` rejected "Ocean Drive Lot-6" as a land parcel — Bahamian addresses use
    "Lot" as a house number.
+
+## What the first VPS run found, and what was fixed
+
+Jan ran `probe` / `test` / `install` / `dry-test` on 2026-11-29. The 93 tests
+passed on the box, all six DAGs installed and parsed paused, and the dry run
+proved the warning at the top of this file right: **the card finder understood
+neither real page it was shown.**
+
+```
+Phnom Penh: 8680 ads advertised, site says 434 pages, reading 40
+[page 1] via cards:heuristic seen=0 kept=0
+KH FAILED: RuntimeError: No listings collected for Phnom Penh (KH)
+```
+
+Two bugs, both now fixed, both in shared code:
+
+1. **`find_cards` searched one text node at a time** -
+   `soup.find_all(string=PRICE_RE)`. React and Next.js split a price across
+   several text nodes: `{"$"}{price}` renders as `$<!-- -->1,200`, and a
+   currency symbol in its own `<span>` is just as common. No single node holds a
+   price, so the search found nothing on exactly the modern sites the helper
+   exists for. It now matches an **element's whole text** (`_price_elements`),
+   which sees `"$ 1,200"` however the markup splits it. Every fixture in this
+   drop wrote prices as one string, which is why 93 passing tests could not show
+   this; there are now four tests that use the split form, one of which asserts
+   that a text-node search finds nothing.
+2. **`PRICE_RE` read a district name as a price.** The bare `K` for kina matched
+   the `K1` inside `BKK1`, a Phnom Penh district, so the finder anchored on the
+   title of every Cambodian ad. It now needs a non-alphanumeric character before
+   a bare `K`.
+
+A third problem was in the handover script, not the scrapers: the `probe` phase
+ran the parsers out of `$WORK` without `sizes.py` and `targets.py`, which live
+in the installed tree, so it died with
+`ModuleNotFoundError: No module named 'packages._helpers.sizes'` before it had
+saved more than `KH.html`. `write_files` now copies that pair into `$WORK` for
+every phase, and `install` still deletes them again before copying anything
+back, so the originals are never touched.
+
+`probe` also gained **`--diagnose`**, which does not judge the page but
+describes it: whether the listing data is in `__NEXT_DATA__` (and the path and
+keys of every listing-shaped array in it), how many single text nodes versus
+whole elements match the price pattern, the shapes of every `href`, the climb
+from each price up through its ancestors with the verdict at each step, the
+card-ish class names in the page, and how many nodes each guessed
+`CARD_SELECTORS` entry matches. That is the output to paste if a probe still
+reports `kept=0` - it says what is there instead of what failed.
+
+### Azerbaijan, from the VPS
+
+The probe settled what the build container could not. bina.az returns **403 to
+the VPS too**, so it is genuinely closed rather than an artefact of our egress.
+arenda.az confirmed the `/filtirli-axtaris/` disallow. But **tap.az answered
+200** with only seven `Disallow` lines (`/authentications`, `/auth/`,
+`/pages/rules`, `/pages/advertising`, `/bookmarks`, `/*new`), **none of which
+covers a listings path** - so tap.az is a live candidate for Azerbaijan that
+could not be assessed before, and its terms still need reading.
+
+Two other things that run showed: `no proxy available (RuntimeError); going
+direct` means the Webshare pool handed out nothing, and `targets source:
+fallback` on all six means no ScrapeTarget rows exist for these codes yet.
 
 ## Still open
 
